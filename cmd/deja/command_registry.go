@@ -467,6 +467,7 @@ var commandSpecs = []CommandSpec{
 		SubcommandFlags: []FlagSpec{
 			{Name: "--include-imported"},
 			{Name: "--peer", TakesValue: true},
+			{Name: "--defer-watermark"},
 			{Name: "--pull"},
 			{Name: "--both"},
 		},
@@ -506,6 +507,7 @@ var commandSpecs = []CommandSpec{
 		Name: "update",
 		Flags: []FlagSpec{
 			{Name: "--force"},
+			{Name: "--refresh-plugins"},
 		},
 	},
 	{Name: "version"},
@@ -555,6 +557,7 @@ var primaryFlagOwners = map[string]string{
 	"--full":             "sync export",
 	"--include-imported": "sync export",
 	"--peer":             "sync export",
+	"--defer-watermark":  "sync export",
 	"--pull":             "sync ssh",
 	"--both":             "sync ssh",
 	"--from":             "last",
