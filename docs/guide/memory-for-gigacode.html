@@ -4,13 +4,13 @@
 <script>document.documentElement.className=document.documentElement.className.replace("no-js","js")</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Add memory to Claw Code: search past sessions — deja-vu</title>
-<meta name="description" content="Claw Code writes session logs under ~/.claw/sessions and cannot search old runs. deja indexes them locally alongside the other fifty-two agents.">
-<link rel="canonical" href="https://vshulcz.github.io/deja-vu/guide/memory-for-claw-code.html">
+<title>Add memory to GigaCode CLI: every agent's sessions — deja-vu</title>
+<meta name="description" content="Give GigaCode CLI recall over every coding agent's sessions on this machine — MCP server, hooks, and status line in ~/.gigacode/settings.json.">
+<link rel="canonical" href="https://vshulcz.github.io/deja-vu/guide/memory-for-gigacode.html">
 <meta property="og:type" content="article">
-<meta property="og:title" content="Add memory to Claw Code: search past sessions">
-<meta property="og:description" content="Claw Code writes session logs under ~/.claw/sessions and cannot search old runs. deja indexes them locally alongside the other fifty-two agents.">
-<meta property="og:url" content="https://vshulcz.github.io/deja-vu/guide/memory-for-claw-code.html">
+<meta property="og:title" content="Add memory to GigaCode CLI: every agent's sessions">
+<meta property="og:description" content="Give GigaCode CLI recall over every coding agent's sessions on this machine — MCP server, hooks, and status line in ~/.gigacode/settings.json.">
+<meta property="og:url" content="https://vshulcz.github.io/deja-vu/guide/memory-for-gigacode.html">
 <meta property="og:image" content="https://vshulcz.github.io/deja-vu/assets/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/svg+xml" sizes="16x16" href="../assets/favicon.svg">
@@ -24,16 +24,16 @@
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
 <meta property="og:image:alt" content="deja-vu — searchable local memory for coding agents">
-<meta name="twitter:title" content="Add memory to Claw Code: search past sessions">
-<meta name="twitter:description" content="Claw Code writes session logs under ~/.claw/sessions and cannot search old runs. deja indexes them locally alongside the other fifty-two agents.">
+<meta name="twitter:title" content="Add memory to GigaCode CLI: every agent's sessions">
+<meta name="twitter:description" content="Give GigaCode CLI recall over every coding agent's sessions on this machine — MCP server, hooks, and status line in ~/.gigacode/settings.json.">
 <meta name="twitter:image" content="https://vshulcz.github.io/deja-vu/assets/og.png">
 <meta name="twitter:image:alt" content="deja-vu — searchable local memory for coding agents">
 <link rel="apple-touch-icon" href="../assets/icon.svg">
 <link rel="sitemap" type="application/xml" href="https://vshulcz.github.io/deja-vu/sitemap.xml">
 <link rel="describedby" type="text/markdown" href="https://vshulcz.github.io/deja-vu/llms.txt">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Adding memory to Claw Code", "description": "Claw Code writes session logs under ~/.claw/sessions and cannot search old runs. deja indexes them locally alongside the other fifty-two agents.", "url": "https://vshulcz.github.io/deja-vu/guide/memory-for-claw-code.html", "inLanguage": "en", "author": {"@type": "Person", "name": "vshulcz"}, "publisher": {"@type": "Person", "name": "vshulcz"}, "mainEntityOfPage": {"@type": "WebPage", "@id": "https://vshulcz.github.io/deja-vu/guide/memory-for-claw-code.html"}, "isPartOf": {"@type": "WebSite", "name": "deja-vu", "url": "https://vshulcz.github.io/deja-vu/"}, "datePublished": "2026-11-14", "dateModified": "2026-11-16"}</script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "deja-vu", "item": "https://vshulcz.github.io/deja-vu/"}, {"@type": "ListItem", "position": 2, "name": "Memory for Claw Code", "item": "https://vshulcz.github.io/deja-vu/guide/memory-for-claw-code.html"}]}</script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Does Claw Code remember previous sessions?", "acceptedAnswer": {"@type": "Answer", "text": "Claw Code writes session JSONL transcripts under ~/.claw/sessions and can resume a session with claw --resume <id>, but a new run reads none of your other runs or sessions from other harnesses. deja indexes them locally so every session is searchable."}}, {"@type": "Question", "name": "Where does Claw Code store its session history?", "acceptedAnswer": {"@type": "Answer", "text": "Under ${CLAW_CONFIG_HOME:-~/.claw}/sessions/ as .jsonl transcripts and legacy .json snapshots, ignoring .meta.json and .deleted.json sidecars. Override the read path with DEJA_CLAWCODE_ROOT or DEJA_CLAWCODE_ROOTS."}}, {"@type": "Question", "name": "How do I add automatic recall to Claw Code?", "acceptedAnswer": {"@type": "Answer", "text": "Run deja install clawcode-auto. It writes mcpServers.deja, PreToolUse, PostToolUse, and PostToolUseFailure hooks into ${CLAW_CONFIG_HOME:-~/.claw}/settings.json, plus the deja-history skill and /deja command."}}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Adding memory to GigaCode CLI", "description": "Give GigaCode CLI recall over every coding agent's sessions on this machine \u2014 MCP server, hooks, and status line in ~/.gigacode/settings.json.", "url": "https://vshulcz.github.io/deja-vu/guide/memory-for-gigacode.html", "inLanguage": "en", "author": {"@type": "Person", "name": "vshulcz"}, "publisher": {"@type": "Person", "name": "vshulcz"}, "mainEntityOfPage": {"@type": "WebPage", "@id": "https://vshulcz.github.io/deja-vu/guide/memory-for-gigacode.html"}, "isPartOf": {"@type": "WebSite", "name": "deja-vu", "url": "https://vshulcz.github.io/deja-vu/"}, "datePublished": "2026-12-06", "dateModified": "2026-12-07"}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "deja-vu", "item": "https://vshulcz.github.io/deja-vu/"}, {"@type": "ListItem", "position": 2, "name": "Memory for GigaCode CLI", "item": "https://vshulcz.github.io/deja-vu/guide/memory-for-gigacode.html"}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "How do I add memory to GigaCode CLI?", "acceptedAnswer": {"@type": "Answer", "text": "Run deja install gigacode-auto to register mcpServers.deja and automatic recall hooks in ~/.gigacode/settings.json."}}, {"@type": "Question", "name": "Where does GigaCode CLI store its sessions?", "acceptedAnswer": {"@type": "Answer", "text": "Under ${DEJA_GIGACODE_ROOT:-${GIGACODE_HOME:-~/.gigacode}}/projects/<encoded-project>/chats/*.jsonl, with sub-agent logs in subagents/<session>/agent-<id>.jsonl."}}]}</script>
 </head>
 <body>
 <div class="glow"></div>
@@ -124,13 +124,14 @@
 <a href="delete-omnigent-session-history.html">Omnigent</a>
 <a href="delete-orca-session-history.html">Orca</a>
 </details>
-<details class="grpfold" open><summary>Per-agent guides <span class="n">51</span></summary>
+<details class="grpfold" open><summary>Per-agent guides <span class="n">54</span></summary>
 <a href="memory-for-aider.html">aider</a>
 <a href="memory-for-amp.html">Amp</a>
+<a href="memory-for-ante.html">Ante</a>
 <a href="memory-for-antigravity.html">Antigravity</a>
 <a href="memory-for-cherrystudio.html">Cherry Studio</a>
 <a href="memory-for-claude-code.html">Claude Code</a>
-<a href="memory-for-claw-code.html" aria-current="page">Claw Code</a>
+<a href="memory-for-clawcode.html">Claw Code</a>
 <a href="memory-for-cline.html">Cline</a>
 <a href="memory-for-cmux.html">cmux</a>
 <a href="memory-for-codebuddy.html">CodeBuddy Code</a>
@@ -142,9 +143,10 @@
 <a href="memory-for-crush.html">Crush</a>
 <a href="memory-for-cursor.html">Cursor</a>
 <a href="memory-for-devin.html">Devin CLI</a>
-<a href="memory-for-dsh.html">dsh</a>
+<a href="memory-for-dsh.html">DeepSeek Harness (dsh)</a>
 <a href="memory-for-gjc.html">gajae-code</a>
 <a href="memory-for-gemini.html">Gemini CLI</a>
+<a href="memory-for-gigacode.html" aria-current="page">GigaCode CLI</a>
 <a href="memory-for-goose.html">Goose</a>
 <a href="memory-for-grok.html">Grok Build</a>
 <a href="memory-for-herdr.html">herdr</a>
@@ -167,6 +169,7 @@
 <a href="memory-for-orca.html">Orca</a>
 <a href="memory-for-pi.html">pi</a>
 <a href="memory-for-prime.html">prime-agent</a>
+<a href="memory-for-qoder.html">Qoder</a>
 <a href="memory-for-qwen.html">Qwen Code</a>
 <a href="memory-for-reasonix.html">Reasonix</a>
 <a href="memory-for-roo.html">Roo Code</a>
@@ -191,41 +194,36 @@
 <a href="../registry/README.html">Format registry</a><a class="sidecat" href="../"><img src="../assets/icon-live.svg" width="46" height="46" alt=""><span>it remembers, so you do not have to</span></a></aside>
 <article>
 
-<h1>Adding memory to Claw Code</h1>
-<p class="pagelede">append-only JSONL logs under ~/.claw/sessions and recall across all fifty-three agents<span class="mins" data-mins></span></p>
+<h1>Adding memory to GigaCode CLI</h1>
+<p class="pagelede">MCP, hooks, and status line in <code>~/.gigacode/settings.json</code>, with sub-agent log indexing<span class="mins" data-mins></span></p>
 
-<p>Claw Code (<code>claw</code>) writes append-only session logs and legacy snapshots on disk and can resume a specific run, but a fresh session reads none of your earlier runs — and nothing recorded in Claude Code, Codex, Cursor, or opencode. This page covers wiring <code>deja</code> into Claw Code.</p>
+<p>GigaCode CLI stores its sessions under <code>~/.gigacode/projects/&lt;encoded-project&gt;/chats/*.jsonl</code> and starts the next session without them — or anything from the other coding agents on the machine.</p>
 <div class="term-shot"><img src="../assets/demo.gif" alt="The same question put to the same agent twice: without memory it has no record of it, with deja it answers with the decision from eight months earlier" loading="lazy"><p class="cap">same prompt before and after deja — local BM25 recall across past sessions on disk, zero LLM calls</p></div>
 
-<h2>What Claw Code already has</h2>
-<p>Transcripts live in <code>${CLAW_CONFIG_HOME:-~/.claw}/sessions/*.jsonl</code> alongside legacy <code>*.json</code> files (<code>DEJA_CLAWCODE_ROOT</code> and <code>DEJA_CLAWCODE_ROOTS</code> override the paths). <code>deja</code> parses <code>session_meta</code> headers, <code>prompt_history</code> entries, and <code>message</code> turns including <code>tool_use</code> and <code>tool_result</code> blocks (<code>read_file</code>, <code>write_file</code>, <code>edit_file</code>, <code>bash</code>), while skipping <code>.meta.json</code> and <code>.deleted.json</code> sidecars. To reopen a specific transcript directly, run <code>claw --resume &lt;id&gt;</code> from its recorded <code>workspace_root</code>.</p>
+<h2>What GigaCode CLI already has</h2>
+<p>Each session is a JSONL stream at <code>${DEJA_GIGACODE_ROOT:-${GIGACODE_HOME:-~/.gigacode}}/projects/&lt;encoded-project&gt;/chats/*.jsonl</code>, using slash-and-hyphen project folder encoding. Sub-agent logs at <code>subagents/&lt;session&gt;/agent-&lt;id&gt;.jsonl</code> are read as their own sessions naming the parent (controlled by <code>DEJA_INCLUDE_SUBAGENTS=1</code> or <code>=0</code>). Reasoning parts marked <code>thought: true</code> are excluded. Resuming a session runs <code>cd &lt;project&gt; &amp;&amp; gigacode -r &lt;id&gt;</code>.</p>
 
 <h2>Adding recall</h2>
-<pre>deja install clawcode</pre>
-<p>That writes three pieces under <code>${CLAW_CONFIG_HOME:-~/.claw}</code>, all reversible with <code>deja uninstall clawcode</code>:</p>
+<pre>deja install gigacode-auto</pre>
+<p><code>deja install gigacode</code> adds <code>mcpServers.deja</code> to <code>${GIGACODE_HOME:-~/.gigacode}/settings.json</code> and shares the skill at <code>~/.agents/skills/deja-history/SKILL.md</code> (listed by GigaCode under <code>/skills</code>). <code>deja rules sync</code> writes standing rules to <code>${GIGACODE_HOME:-~/.gigacode}/GIGACODE.md</code>. <code>deja install gigacode-auto</code> adds the automatic recall hooks and status line on top.</p>
+
+<h2>What gets wired</h2>
+<p><code>deja install gigacode-auto</code> registers hooks in <code>${GIGACODE_HOME:-~/.gigacode}/settings.json</code>:</p>
 <ul>
-<li><b>The MCP server</b> in <code>settings.json</code> under <code>mcpServers.deja</code>, exposing <code>recall</code>, <code>fix</code>, <code>blame</code>, <code>how</code>, <code>orient</code>, <code>context</code>, <code>remember</code>, and <code>handoff</code>.</li>
-<li><b>The <code>deja-history</code> skill</b> at <code>skills/deja-history/SKILL.md</code>.</li>
-<li><b>The <code>/deja</code> command</b> at <code>commands/deja.md</code>.</li>
+<li><code>SessionStart</code> delivers the project digest, and <code>UserPromptSubmit</code> runs per-prompt recall.</li>
+<li><code>PostToolUseFailure</code> on <code>run_shell_command</code> surfaces earlier fixes for a failing command, and <code>PostToolUse</code> on <code>read_file|edit|write_file</code> surfaces prior context for that file.</li>
+<li><code>PreCompact</code> and <code>SessionEnd</code> keep compaction recovery packets and ensure the closed session is available in the next session's MCP recall.</li>
+<li><code>ui.statusLine</code> is configured with <code>refreshInterval: 1</code> when no status line is already set.</li>
 </ul>
 
-<h2>Pre-tool and error hooks</h2>
-<pre>deja install clawcode-auto</pre>
-<p>Everything above, plus three hooks written into <code>${CLAW_CONFIG_HOME:-~/.claw}/settings.json</code> (reversible with <code>deja uninstall clawcode-auto</code>):</p>
-<ul>
-<li><code>PreToolUse</code> (<code>deja hook-tool</code>): injects file decisions before reads/edits or prior error fixes before shell runs.</li>
-<li><code>PostToolUse</code> and <code>PostToolUseFailure</code> (<code>deja hook-tool-after</code>): captures failed-command outcomes so the next attempt carries the repair that worked earlier.</li>
-</ul>
-<p>Claw Code does not expose a user <code>statusLine</code> hook in its terminal chrome, so <code>deja</code> leaves status output out.</p>
-
-<h2>The part that is not about Claw Code</h2>
-<p>The local BM25 index (<code>~/.cache/deja/index.db</code>) covers every agent's transcripts on the machine — fifty-three of them today, <a href="where-sessions-are-stored.html">each in its own format</a> — so fixes recorded in Claude Code, Codex, or opencode answer questions inside Claw Code, and vice versa. <a href="privacy.html">Indexing and search stay local</a>, with API keys and tokens scrubbed as the index is built.</p>
+<h2>The part that is not about this harness</h2>
+<p>The index covers every agent's transcripts on the machine — <a href="where-sessions-are-stored.html">each in its own format</a> — so a fix found in Claude Code or Cursor answers a question asked in GigaCode CLI. Indexing and search are local, and credentials are stripped as the index is built (<a href="privacy.html">privacy</a>).</p>
 
 <h2>Repository memory &amp; handoff</h2>
 <p>Share vetted project decisions and dead ends through git in <code>.deja/memory.jsonl</code> (<code>deja repo candidates</code>, <code>deja repo add &lt;id&gt;</code>). Entries are redacted on write, stored sorted with <code>merge=union</code> so parallel branches merge cleanly, and loaded for any teammate who clones the repository (<code>{"activations":{"auto":{"repo":false}}}</code> in the trust policy keeps them out of hooks). See <a href="repo-memory.html">repo memory</a>.</p>
 <p>Switching tools mid-task? Run <code>deja handoff --to &lt;agent&gt;</code> (or use <code>handoff</code> via MCP) to transfer the active session's goal, decisions, touched files, passed checks, and open work into another coding agent.</p>
 
-<p><a href="getting-started.html">Getting started</a> · <a href="switching-agents.html">Switching between agents</a> · <a href="../registry/clawcode.html">The Claw Code session format</a></p>
+<p><a href="getting-started.html">Getting started</a> · <a href="../registry/gigacode.html">How GigaCode CLI's store is read</a></p>
 <p class="star-cta">Found this useful? <a href="https://github.com/vshulcz/deja-vu">Star deja-vu on GitHub</a>.</p>
 </article>
 </div>

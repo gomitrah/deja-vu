@@ -113,6 +113,7 @@
 - [VS Code Copilot Chat](https://vshulcz.github.io/deja-vu/guide/memory-for-copilot-chat.html)
 - [Grok Build](https://vshulcz.github.io/deja-vu/guide/memory-for-grok.html)
 - [Gemini CLI](https://vshulcz.github.io/deja-vu/guide/memory-for-gemini.html)
+- [Qoder](https://vshulcz.github.io/deja-vu/guide/memory-for-qoder.html)
 - [Qwen Code](https://vshulcz.github.io/deja-vu/guide/memory-for-qwen.html)
 - [Roo Code](https://vshulcz.github.io/deja-vu/guide/memory-for-roo.html)
 - [Kilo Code](https://vshulcz.github.io/deja-vu/guide/memory-for-kilocode.html)
@@ -125,6 +126,7 @@
 - [pi](https://vshulcz.github.io/deja-vu/guide/memory-for-pi.html)
 - [omp (Oh My Pi)](https://vshulcz.github.io/deja-vu/guide/memory-for-omp.html)
 - [Amp](https://vshulcz.github.io/deja-vu/guide/memory-for-amp.html): plugin API modelled on pi's, plus MCP
+- [Ante](https://vshulcz.github.io/deja-vu/guide/memory-for-ante.html): MCP in `~/.ante/settings.json`, shared skill in `~/.agents/skills/deja-history/SKILL.md`, and `AGENTS.md` rules
 - [Hermes](https://vshulcz.github.io/deja-vu/guide/memory-for-hermes.html)
 - [aider](https://vshulcz.github.io/deja-vu/guide/memory-for-aider.html): no MCP and no hooks, recall through the read-only context file
 - [Antigravity](https://vshulcz.github.io/deja-vu/guide/memory-for-antigravity.html)
@@ -144,7 +146,7 @@
 - [JetBrains AI Assistant](https://vshulcz.github.io/deja-vu/guide/memory-for-jetbrains.html): MCP in `~/.ai/mcp/mcp.json`
 - [MiniMax Code](https://vshulcz.github.io/deja-vu/guide/memory-for-mcode.html): MCP server in `~/.minimax/mcp.json` and plugin hooks
 - [Muse Code](https://vshulcz.github.io/deja-vu/guide/memory-for-muse.html): MCP server and hooks in `~/.config/muse/settings.json`
-- [Claw Code](https://vshulcz.github.io/deja-vu/guide/memory-for-claw-code.html): transcripts under `~/.claw/sessions/`, recalled via MCP and skill
+- [Claw Code](https://vshulcz.github.io/deja-vu/guide/memory-for-clawcode.html): transcripts under `~/.claw/sessions/`, recalled via MCP and skill
 - [oh-my-claudecode](https://vshulcz.github.io/deja-vu/guide/memory-for-oh-my-claudecode.html): Claude Code plugin overlay backed by Claude Code transcripts and hooks
 - [herdr](https://vshulcz.github.io/deja-vu/guide/memory-for-herdr.html): TUI supervisor over Claude Code, Codex, Cursor, OpenCode, and Grok
 - [cmux](https://vshulcz.github.io/deja-vu/guide/memory-for-cmux.html): Ghostty-based multiplexer for AI terminals; inner agent transcripts indexed directly
