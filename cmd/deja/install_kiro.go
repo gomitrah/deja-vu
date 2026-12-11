@@ -68,6 +68,9 @@ Outside a session: %s search -- "<query>".
 }
 
 func installKiroSteering(exe string, uninstall bool) (installResult, error) {
+	if !uninstall && skippingGuidance {
+		return installResult{}, nil
+	}
 	path := kiroSteeringPath()
 	if uninstall {
 		if _, err := os.Stat(path); err == nil {
@@ -121,7 +124,7 @@ func installKiro(exe string, uninstall bool) (installResult, error) {
 	if err != nil {
 		return res, err
 	}
-	if !uninstall {
+	if !uninstall && !skippingMCP {
 		var changed bool
 		changed, err = kiroApproveDejasTool(kiroMCPSettingsPath())
 		if err != nil {

@@ -119,12 +119,14 @@ func installTraeIDE(exe string, uninstall bool) (installResult, error) {
 	editions := traeIDEEditionsFor(uninstall)
 	var rs []installResult
 	for i, e := range editions {
-		if !uninstall || fileExists(e.mcpPath()) {
+		if (!uninstall && !skippingMCP) || fileExists(e.mcpPath()) {
 			r, err := installMCPJSON(e.mcpPath(), exe, uninstall)
 			if err != nil {
 				return installResult{}, err
 			}
-			rs = append(rs, r)
+			if r.Path != "" {
+				rs = append(rs, r)
+			}
 		}
 		if (i == 0 && !uninstall) || e.skillPath() == guidancePath("trae-ide") {
 			continue
@@ -138,6 +140,9 @@ func installTraeIDE(exe string, uninstall bool) (installResult, error) {
 		}
 	}
 	if len(rs) == 0 {
+		if !uninstall && skippingMCP {
+			return installResult{}, nil
+		}
 		return installResult{Path: traeIDEMCPPath(), Action: "unchanged"}, nil
 	}
 	return wroteAll(rs...), nil
@@ -146,6 +151,9 @@ func installTraeIDE(exe string, uninstall bool) (installResult, error) {
 // traeIDESkill writes or removes the skill for an edition past the first,
 // taking out only a copy that is deja's.
 func traeIDESkill(path string, uninstall bool) (installResult, error) {
+	if !uninstall && skippingGuidance {
+		return installResult{}, nil
+	}
 	old, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return installResult{}, err
@@ -201,7 +209,11 @@ func installTraeIDEAuto(exe string, uninstall bool) (installResult, error) {
 		return installResult{}, err
 	}
 	if !uninstall {
-		fmt.Println("trae-ide: hooks are off by default in TRAE IDE — turn them on in Settings > Hooks (global hooks, run locally); until then only the MCP tool works")
+		if skippingMCP {
+			fmt.Println("trae-ide: hooks are off by default in TRAE IDE — turn them on in Settings > Hooks (global hooks, run locally)")
+		} else {
+			fmt.Println("trae-ide: hooks are off by default in TRAE IDE — turn them on in Settings > Hooks (global hooks, run locally); until then only the MCP tool works")
+		}
 	}
 	return wroteAll(append(rs, mcp)...), nil
 }

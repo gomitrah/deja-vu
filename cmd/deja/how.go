@@ -97,6 +97,11 @@ func runHow(dir string, args []string, stdout io.Writer) error {
 	if len(terms) == 0 {
 		return usageError("how")
 	}
+	// --all-projects answers for the whole machine, which silently swallowed
+	// a --project beside it (#6422). Refuse the two scopes together.
+	if allProjects && strings.TrimSpace(project) != "" {
+		return errors.New("how: --project cannot be combined with --all-projects")
+	}
 	if err := ensureForCLIRead(dir); err != nil {
 		return ensureError(dir, err)
 	}
@@ -245,8 +250,8 @@ func howEntriesWithFallback(dir string, terms []string, projects []string, widen
 		if st := metaStatus[k]; st != metaUnseen {
 			return k, st
 		}
-		if !pol.Allows(activation, meta.Project) {
-			metaStatus[k] = metaAllowed + 1
+		if !policyAllowsProject(pol, activation, meta.Project) {
+			metaStatus[k] = metaHidden
 			return k, metaHidden
 		}
 		if pol.Ignored(meta.Path, meta.Project) {

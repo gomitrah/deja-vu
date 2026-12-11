@@ -1095,7 +1095,14 @@ func blameTextResult(dir string, o search.BlameOptions, path string, limit int) 
 // blameTextResultServed returns blameTextResult plus the served session IDs
 // and deduplicated projects for usage accounting.
 func blameTextResultServed(dir string, o search.BlameOptions, path string, limit int) (string, int, []string, []string, error) {
-	checkCWD := howCwd()
+	return blameTextResultServedIn(dir, howCwd(), o, path, limit)
+}
+
+func blameTextResultServedIn(dir, cwd string, o search.BlameOptions, path string, limit int) (string, int, []string, []string, error) {
+	checkCWD := strings.TrimSpace(cwd)
+	if checkCWD == "" {
+		checkCWD = howCwd()
+	}
 	ps, scopeErr := resolveQueryScope(QueryScopeInput{
 		IndexDir:           dir,
 		CWD:                checkCWD,
@@ -1376,8 +1383,12 @@ func mcpHow(dir, name string, raw json.RawMessage) (string, int, error) {
 	// The project of the working directory unless the caller named one: the
 	// agent asking is standing in the repository it means, and a machine-wide
 	// answer put another project's wrapper at the top (#3705).
+	cwd := howCwd()
+	if cwd != "" && !orientClientAllowsCWD(policy.Load(), cwd) {
+		cwd = ""
+	}
 	resolvedScope, _ := resolveQueryScope(QueryScopeInput{
-		CWD:        howCwd(),
+		CWD:        cwd,
 		Project:    a.Project,
 		Activation: policy.ActivationMCP,
 	})

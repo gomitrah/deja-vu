@@ -60,7 +60,7 @@ func runSync(dir string, args []string) error {
 	if args[0] == "--full" {
 		// Bare `deja sync --full` takes no further arguments, so whatever
 		// follows is reported the same way as a stray flag.
-		return unknownFlag("sync", args[1], []string{"--full"})
+		return unknownFlag("sync", args[1], []string{"--full"}) //nolint:gosec // len(args) <= 1 returned at line 51 when args[0] == "--full"
 	}
 	if len(args) < 2 {
 		// The word the reader typed is the part they got right; what is
@@ -79,6 +79,17 @@ func runSync(dir string, args []string) error {
 	case "ssh":
 		return runSyncSSH(dir, args[1:])
 	case "forget":
+		// A host never starts with a flag character, and passing one on would
+		// only surface as "deja does not know a machine called --full" (#6399).
+		// Scanned before the length check so `sync forget --full host` reports
+		// the unknown flag rather than "unexpected argument".
+		for _, a := range args[1:] {
+			if strings.HasPrefix(a, "-") {
+				// No flags at all to name here, so the list is the empty slice literal
+				// itself — sync forget takes none.
+				return unknownFlag("sync forget", a, []string{})
+			}
+		}
 		if len(args) > 2 {
 			return fmt.Errorf("sync forget: unexpected argument %q — it takes one host", args[2])
 		}
@@ -104,6 +115,17 @@ func runSync(dir string, args []string) error {
 	case "export":
 		return runSyncExport(dir, args)
 	case "ack":
+		// A directory never starts with a flag character, and CommitExportReceipt
+		// would otherwise write the receipt under a path named "--full" (#6399).
+		// Scanned before the length check so `sync ack --full dir` reports
+		// the unknown flag rather than "unexpected argument".
+		for _, a := range args[1:] {
+			if strings.HasPrefix(a, "-") {
+				// No flags at all to name here, so the list is the empty slice literal
+				// itself — sync ack takes none.
+				return unknownFlag("sync ack", a, []string{})
+			}
+		}
 		if len(args) > 2 {
 			return fmt.Errorf("sync ack: unexpected argument %q — it takes one directory", args[2])
 		}

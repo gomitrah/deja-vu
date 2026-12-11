@@ -617,6 +617,14 @@ func TestStartDetachedWarmupNamesItsChild(t *testing.T) {
 		t.Skip("no start time on this OS")
 	}
 	dir, _ := ownerTestEnv(t)
+	// Windows can hold index.db briefly after the child exits, so retry
+	// RemoveAll before t.TempDir's own LIFO cleanup fails on the locked file.
+	t.Cleanup(func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for os.RemoveAll(dir) != nil && time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
 	sentinel := filepath.Join(dir, "warmup.sentinel")
 	stamp := writeClaim(t, sentinel, time.Second, "")
 	release := holdIndexLock(t, dir)
@@ -645,8 +653,20 @@ func TestStartDetachedWarmupNamesItsChild(t *testing.T) {
 	release()
 	released = true
 	waitFor(t, "the child to clear its claim", func() bool {
+		if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+			return false
+		}
+		if _, err := os.Stat(dir); err != nil {
+			return false
+		}
 		_, err := os.Stat(sentinel)
 		return os.IsNotExist(err)
+	})
+	if _, err := os.Stat(filepath.Join(dir, warmupDoneFile)); err != nil {
+		t.Fatalf("claim cleared before warmup completed marker: %v", err)
+	}
+	waitFor(t, "the detached warmup child to exit", func() bool {
+		return c.state() == ownerGone
 	})
 }
 

@@ -67,7 +67,9 @@ func installCherryStudio(exe string, uninstall bool) (installResult, error) {
 	}
 	// The note rides on every result, not only the first: the file being
 	// unchanged does not mean anyone has imported it yet.
-	res.Note = joinNotes(res.Note, cherryStudioImportNote)
+	if !skippingMCP {
+		res.Note = joinNotes(res.Note, cherryStudioImportNote)
+	}
 
 	// And the skill, which does not need importing: Cherry Studio discovers
 	// the skill directories of the agent CLIs a machine has — `~/.agents/skills`
@@ -79,8 +81,15 @@ func installCherryStudio(exe string, uninstall bool) (installResult, error) {
 	if err != nil {
 		return installResult{}, err
 	}
-	out := cherryStudioResult(res, skill)
-	out.Note = joinNotes(out.Note, "the skill is listed under Settings -> Skills once discovered; enable it for the agent")
+	var out installResult
+	if res.Path == "" {
+		out = skill
+	} else {
+		out = cherryStudioResult(res, skill)
+	}
+	if skill.Path != "" {
+		out.Note = joinNotes(out.Note, "the skill is listed under Settings -> Skills once discovered; enable it for the agent")
+	}
 	return out, nil
 }
 
@@ -126,6 +135,9 @@ func installCherryStudioAuto(exe string, uninstall bool) (installResult, error) 
 // wroteAll falls back to the last result when nothing changed, so a second
 // install named SKILL.md as the thing to import (#4343).
 func cherryStudioResult(res, skill installResult) installResult {
+	if skill.Path == "" {
+		return res
+	}
 	res.also = append(res.also, skill.Path)
 	if skill.Action != "unchanged" {
 		res.Note = joinNotes(res.Note, "also "+skill.Action+" "+shortHome(skill.Path))
