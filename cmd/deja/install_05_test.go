@@ -3,12 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"github.com/vshulcz/deja-vu/internal/index"
 	"github.com/vshulcz/deja-vu/internal/model"
 	"github.com/vshulcz/deja-vu/internal/sources"
 	"github.com/vshulcz/deja-vu/internal/stats"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +14,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -3938,32 +3935,6 @@ func TestOrcaInstallAndUninstall(t *testing.T) {
 func TestCoverageFloorHelpersAndDoctorProbes(t *testing.T) {
 	hermeticEnv(t)
 
-	// bench_ingest reporting + CLI dispatch.
-	var buf bytes.Buffer
-	printIngestReport(&buf, ingestReport{
-		Sessions: 4,
-		Seed:     1,
-		Classes: []ingestClass{
-			{Name: "", Rewritten: false},
-			{Name: "append", WallMS: 1.5, RecordsMB: 0.2, AddedKB: 4.0, ClearedKB: 0.5, Rewritten: true},
-		},
-	})
-	if !strings.Contains(buf.String(), "(unnamed)") || !strings.Contains(buf.String(), "YES") {
-		t.Fatalf("unexpected printIngestReport output:\n%s", buf.String())
-	}
-	if err := runBenchIngest([]string{"--bogus"}); err == nil {
-		t.Fatal("expected error for bogus ingest bench flag")
-	}
-	var textErr, jsonErr error
-	textOut := captureStdoutCall(t, func() { textErr = runBenchIngest([]string{"--seed", "1"}) })
-	jsonOut := captureStdoutCall(t, func() { jsonErr = runBenchIngest([]string{"--json", "--seed", "1"}) })
-	if textErr != nil || !strings.Contains(textOut, "deja bench ingest") {
-		t.Fatalf("runBenchIngest text = (%v, %q)", textErr, textOut)
-	}
-	if jsonErr != nil || !strings.Contains(jsonOut, `"classes"`) {
-		t.Fatalf("runBenchIngest json = (%v, %q)", jsonErr, jsonOut)
-	}
-
 	// doctor_report probe wrappers on missing files return cleanly or error without panicking.
 	missing := filepath.Join(t.TempDir(), "missing.db")
 	_, _ = doctorProbeKiro(missing)
@@ -3976,14 +3947,6 @@ func TestCoverageFloorHelpersAndDoctorProbes(t *testing.T) {
 	_, _ = doctorProbeKilo(sources.KiloDB())
 
 	// cli_help_empty grammar & diagnostic helpers.
-	if pluralNote(1) != "the promoted note" || pluralNote(2) != "the promoted notes" {
-		t.Fatal("unexpected pluralNote output")
-	}
-	if !strings.Contains(forgetTitleFix(fs.ErrPermission), "permissions") ||
-		!strings.Contains(forgetTitleFix(syscall.ENOSPC), "space") ||
-		forgetTitleFix(errors.New("other")) != "clear the problem above" {
-		t.Fatal("unexpected forgetTitleFix output")
-	}
 	if got := strings.Join(sortedHarnesses(map[string]index.HarnessIngest{"b": {}, "a": {}}), ","); got != "a,b" {
 		t.Fatalf("sortedHarnesses = %q", got)
 	}
@@ -4027,33 +3990,6 @@ func TestCoverageFloorHelpersAndDoctorProbes(t *testing.T) {
 		t.Fatalf("expected deduped second failure call to return empty, got %q", dup)
 	}
 
-	// bench_read CLI + printReadReport + readReport skipped/non-skipped branches.
-	if err := runBenchRead([]string{"--bogus"}); err == nil {
-		t.Fatal("expected error for bogus read bench flag")
-	}
-	var readTextErr, readJSONErr error
-	readTextOut := captureStdoutCall(t, func() { readTextErr = runBenchRead([]string{"--seed", "1"}) })
-	readJSONOut := captureStdoutCall(t, func() { readJSONErr = runBenchRead([]string{"--json", "--seed", "1"}) })
-	if readTextErr != nil || !strings.Contains(readTextOut, "deja bench read") {
-		t.Fatalf("runBenchRead text = (%v, %q)", readTextErr, readTextOut)
-	}
-	if readJSONErr != nil || !strings.Contains(readJSONOut, `"corpus_hash"`) {
-		t.Fatalf("runBenchRead json = (%v, %q)", readJSONErr, readJSONOut)
-	}
-	buf.Reset()
-	printReadReport(&buf, readReport{Skipped: "no sqlite3"})
-	if !strings.Contains(buf.String(), "skipped: no sqlite3") {
-		t.Fatalf("unexpected skipped read report: %q", buf.String())
-	}
-	buf.Reset()
-	printReadReport(&buf, readReport{
-		CorpusHash: "abc", Seed: 1, Ratio: 12.5,
-		Classes: []readClass{{Name: "ordinary", WallMS: 1.0, StoreMB: 0.1, Sessions: 2, Messages: 4}},
-	})
-	if !strings.Contains(buf.String(), "12.5x") {
-		t.Fatalf("unexpected read report: %q", buf.String())
-	}
-
 	// parseDoctor* wrappers (dispatcher branches for missing/synthetic paths).
 	_, _ = parseDoctorClaude(filepath.Join(dir, "history.jsonl"))
 	_, _ = parseDoctorClaude(filepath.Join(dir, "session.jsonl"))
@@ -4064,44 +4000,6 @@ func TestCoverageFloorHelpersAndDoctorProbes(t *testing.T) {
 	_, _ = parseDoctorGoose(filepath.Join(dir, "sessions.db"))
 	_, _ = parseDoctorGoose(filepath.Join(dir, "session.jsonl"))
 	_, _ = parseDoctorHermes(filepath.Join(dir, "state.db"))
-
-	// printAuditReport all formatting branches (>6 stores, retention modes, claude-mem, wired/unwired).
-	buf.Reset()
-	printAuditReport(&buf, auditReport{})
-	if !strings.Contains(buf.String(), "none detected") || !strings.Contains(buf.String(), "not wired") {
-		t.Fatalf("unexpected empty audit report:\n%s", buf.String())
-	}
-	buf.Reset()
-	printAuditReport(&buf, auditReport{
-		Stores: []auditStoreRow{
-			{Name: "claude", Files: 1}, {Name: "codex", Files: 1}, {Name: "cursor", Files: 1},
-			{Name: "gemini", Files: 1}, {Name: "opencode", Files: 1}, {Name: "goose", Files: 1},
-			{Name: "kilo", Files: 2},
-		},
-		TotalFiles: 8, TotalBytes: 2048,
-		ClaudeRetention: auditClaudeRetention{
-			CleanupPeriodDays: 14, Explicit: true, TotalFiles: 5,
-			PastPeriod: 1, ExpiringIn7Days: 1, PreservedDeleted: 2,
-		},
-		ClaudeMemDBPresent: true, ClaudeMemDBBytes: 4096,
-		IndexedSessions: 5, RecoverableFiles: 3,
-		WiredTargets: []string{"claude", "codex"},
-	})
-	if !strings.Contains(buf.String(), "+1 more") || !strings.Contains(buf.String(), "claude-mem.db") {
-		t.Fatalf("unexpected populated audit report:\n%s", buf.String())
-	}
-	buf.Reset()
-	printAuditReport(&buf, auditReport{
-		TotalFiles: 3,
-		ClaudeRetention: auditClaudeRetention{
-			CleanupPeriodDays: 0, Explicit: true, TotalFiles: 3,
-		},
-		IndexedSessions: 2,
-		NextCommand:     "deja install --auto",
-	})
-	if !strings.Contains(buf.String(), "disabled") || !strings.Contains(buf.String(), "deja install --auto") {
-		t.Fatalf("unexpected disabled-retention audit report:\n%s", buf.String())
-	}
 
 	// changes_block, delete, and doctor_zed_reach pure helpers.
 	if clipToFit("abc", 10) != "abc" || !strings.HasSuffix(clipToFit(strings.Repeat("x", 30), 10), "…\n") {

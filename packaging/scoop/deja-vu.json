@@ -1,16 +1,16 @@
 {
-    "version": "0.26.0",
+    "version": "0.26.2",
     "description": "Search Claude Code, Codex and Cursor session history locally",
     "homepage": "https://vshulcz.github.io/deja-vu/",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/vshulcz/deja-vu/releases/download/v0.26.0/deja-vu_0.26.0_windows_amd64.zip",
-            "hash": "9c46af0b4694a0b90baaa0a90b5d48a6622a679e763391dad5f6d3a6aca1352a"
+            "url": "https://github.com/vshulcz/deja-vu/releases/download/v0.26.2/deja-vu_0.26.2_windows_amd64.zip",
+            "hash": "89ca5dd9caeaaaf9834049fcd81b4772225fc2291be7960cc8c6ab86975bab21"
         },
         "arm64": {
-            "url": "https://github.com/vshulcz/deja-vu/releases/download/v0.26.0/deja-vu_0.26.0_windows_arm64.zip",
-            "hash": "9d2c8e1c8768d0868a5b0f042a0a2f4d58bb04592efed65cfcf96240caa6683d"
+            "url": "https://github.com/vshulcz/deja-vu/releases/download/v0.26.2/deja-vu_0.26.2_windows_arm64.zip",
+            "hash": "5d823865d9fc265a3089845fd7a401153c9a27b2d174bcfff82dacd32930f389"
         }
     },
     "bin": "deja.exe",

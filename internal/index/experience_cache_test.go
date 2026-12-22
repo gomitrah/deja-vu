@@ -149,7 +149,7 @@ func TestExperienceCacheWarmedByRebuildAndCarriedByReplacePass(t *testing.T) {
 	}
 
 	scansBeforeWarm := experienceRecordScans.Load()
-	warmedItems, err := ProjectExperience(dir, []string{"projwarm"})
+	warmedItems, err := ProjectExperience(dir, []string{"me/projwarm"})
 	if err != nil {
 		t.Fatalf("ProjectExperience after rebuild: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestExperienceCacheWarmedByRebuildAndCarriedByReplacePass(t *testing.T) {
 	}
 
 	scansBeforeReplace := experienceRecordScans.Load()
-	items, err := ProjectExperience(dir, []string{"projwarm"})
+	items, err := ProjectExperience(dir, []string{"me/projwarm"})
 	if err != nil {
 		t.Fatalf("ProjectExperience: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestExperienceCacheWarmedByRebuildAndCarriedByReplacePass(t *testing.T) {
 		t.Fatalf("Ensure append pass: %v", err)
 	}
 	scansBeforeAppend := experienceRecordScans.Load()
-	itemsAppended, err := ProjectExperience(dir, []string{"projwarm"})
+	itemsAppended, err := ProjectExperience(dir, []string{"me/projwarm"})
 	if err != nil {
 		t.Fatalf("ProjectExperience after append pass: %v", err)
 	}
@@ -914,8 +914,8 @@ func TestFindHeadTailByIdentityBoundsMarathonAndKeepsShortWhole(t *testing.T) {
 	}
 
 	noteGot, ok, err := FindHeadTailByIdentity(dir, "deja", "deja-note-proj-ht", 4, 4)
-	if err != nil || !ok || len(noteGot.Messages) != 20 {
-		t.Fatalf("deja note FindHeadTailByIdentity = (%d msgs, %v, %v), want 20", len(noteGot.Messages), ok, err)
+	if err != nil || !ok || len(noteGot.Messages) != 8 {
+		t.Fatalf("deja note FindHeadTailByIdentity = (%d msgs, %v, %v), want 8", len(noteGot.Messages), ok, err)
 	}
 
 	maraGot, ok, err := FindHeadTailByIdentity(dir, "claude", "mara-ht-1", 64, 512)

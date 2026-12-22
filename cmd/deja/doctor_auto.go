@@ -139,11 +139,12 @@ func autoWirings() []autoWiring {
 		{"commandcode", commandCodeSettings, "hook-context", ""},
 		{"clawcode", clawCodeSettings, "hook-tool", ""},
 		{"freehand", freeHandConfigPath, "hook-context", ""},
+		{"qoder", qoderSettingsPath, "hook-context", ""},
 		// Reasonix hands the model nothing from a hook but SessionStart, so
 		// recall there is the code extension in deja's plugin package.
 		{"reasonix", reasonixInstalledManifest, "reasonix-ext", ""},
 		{"aider", aiderContextPath, "",
-			"context file — refreshed by `deja aider`, not by aider itself"},
+			"context file — read-only context wired in .aider.conf.yml"},
 		// Roo's guidance moved out of the always-on rules file into a skill;
 		// checking the old path reported a correctly wired machine as missing.
 		{"roo", func() string { return guidancePath("roo") }, "",
@@ -164,7 +165,7 @@ func autoWirings() []autoWiring {
 // rather than one deja writes whole. Those exist whether deja ever wrote to
 // them or not, so the file being there says nothing about deja (#4275).
 var autoInClientConfig = map[string]bool{
-	"cursor": true, "qwen": true, "gigacode": true, "codebuddy": true, "workbuddy": true, "trae": true, "trae-ide": true, "muse": true, "kimi": true, "crush": true, "zcode": true, "commandcode": true, "clawcode": true, "junie": true,
+	"cursor": true, "qwen": true, "gigacode": true, "codebuddy": true, "qoder": true, "workbuddy": true, "trae": true, "trae-ide": true, "muse": true, "kimi": true, "crush": true, "zcode": true, "commandcode": true, "clawcode": true, "junie": true,
 	"copilot": true, "devin": true, "omnigent": true, "orca": true,
 	// CodeWhale's config.toml is the reader's own, and the plain MCP targets
 	// of both write the file the row reads, so it is there with no hook of
@@ -323,6 +324,7 @@ var autoExpectedHooks = map[string][]string{
 	"muse":        {"hook-context", "hook-prompt", "hook-tool", "hook-tool-after", "hook-precompact", "hook-session-end"},
 	"omnigent":    {"hook-context", "hook-prompt", "hook-tool", "hook-tool-after", "hook-precompact", "hook-session-end"},
 	"orca":        {"hook-context", "hook-prompt", "hook-tool", "hook-tool-after", "hook-precompact", "hook-session-end"},
+	"qoder":       {"hook-context", "hook-prompt", "hook-tool-after", "hook-precompact", "hook-session-end"},
 	"qwen":        {"hook-context", "hook-prompt", "hook-tool", "hook-tool-after", "hook-precompact", "hook-session-end"},
 	"trae":        {"hook-context", "hook-prompt", "hook-tool", "hook-tool-after", "hook-precompact", "hook-session-end"},
 	"trae-ide":    {"hook-context", "hook-prompt", "hook-tool", "hook-tool-after", "hook-precompact"},
@@ -619,25 +621,6 @@ func doctorAutoRecall(w io.Writer) {
 			fmt.Fprintf(w, "  %-12s %s\n", "", launcher)
 		}
 	}
-}
-
-// Goose and Hermes keep MCP servers in YAML rather than JSON or TOML, and
-// both nest ours under a key: a plain "deja appears in the file" check would
-// pass on a disabled entry.
-func doctorGooseWired(path string) bool {
-	b, err := readConfig(path)
-	if err != nil {
-		return false
-	}
-	return len(gooseDejaEntries(strings.Split(lfText(b), "\n"))) > 0
-}
-
-func doctorHermesWired(path string) bool {
-	b, err := readConfig(path)
-	if err != nil {
-		return false
-	}
-	return len(hermesDejaEntries(strings.Split(lfText(b), "\n"))) > 0
 }
 
 // Continue keys its servers by a name field inside a list item rather than by a

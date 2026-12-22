@@ -9,6 +9,10 @@ import (
 	"github.com/vshulcz/deja-vu/internal/testenv"
 )
 
+const signalTestHelperEnv = "DEJA_SIGNAL_TEST_HELPER"
+
+var runSignalTestHelper func() int
+
 func TestMain(m *testing.M) {
 	// A copy of this binary stands in for deja where a test runs a hook line
 	// through a real shell (codebuddy_windows_hook_test.go).
@@ -21,6 +25,9 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
+	if os.Getenv(signalTestHelperEnv) == "1" && runSignalTestHelper != nil {
+		os.Exit(runSignalTestHelper())
+	}
 	openclawGatewayUp = func() bool { return false }
 	detectKimiHost = func() kimiHostInfo { return kimiHostInfo{} }
 	root, err := os.MkdirTemp("", "deja-command-test-")
@@ -30,12 +37,15 @@ func TestMain(m *testing.M) {
 	stores := map[string]string{
 		"HOME":        root,
 		"USERPROFILE": root,
+		"USER":        "",
+		"USERNAME":    "",
 		// Neutralize ambient profile overrides so install/read paths resolve
 		// under the temp HOME instead of the developer's real agent profiles.
 		"CLAUDE_CONFIG_DIR":        "",
 		"CODEX_HOME":               "",
 		"GEMINI_CLI_HOME":          "",
 		"GIGACODE_HOME":            "",
+		"GIGACODE_CLI_ROOT":        "",
 		"CURSOR_CONFIG_DIR":        "",
 		"VSCODE_EXTENSIONS":        "",
 		"AIDER_CHAT_HISTORY_FILE":  "",

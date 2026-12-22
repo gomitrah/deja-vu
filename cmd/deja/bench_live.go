@@ -1,3 +1,5 @@
+//go:build dejabench
+
 package main
 
 import (
@@ -304,9 +306,6 @@ func classifyLiveHookLine(report *liveBenchReport, line string) {
 	switch {
 	case strings.Contains(line, standingLabel):
 		report.Standing++
-		actionable = true
-	case strings.Contains(line, repoDecisionLabel):
-		report.RepoMemory++
 		actionable = true
 	case strings.Contains(line, decisionLabel) || strings.Contains(line, modelOrderLabel):
 		report.PriorDecision++
@@ -1180,7 +1179,7 @@ func liveOutputNamesAnyTarget(out string, targets []string) bool {
 }
 
 func liveOutputHasGuardrail(out string) bool {
-	for _, marker := range []string{standingLabel, repoDecisionLabel, decisionLabel, modelOrderLabel, revertedLabel, breakageLabel} {
+	for _, marker := range []string{standingLabel, decisionLabel, modelOrderLabel, revertedLabel, breakageLabel} {
 		if strings.Contains(out, marker) {
 			return true
 		}
@@ -1230,4 +1229,30 @@ func evalPromptTurn0ReadOnly(dir, cwd, asked string, names []string, skip map[st
 		return attachRankedConsensusFallback(dir, cwd, "", asked, nudge, sel.ranked, sel.matched, sel.strong, nil, skip, true)
 	}
 	return buildWeakPromptPointerBody(dir, cwd, asked, ss, terms, nudge, sel.ranked, sel.matched, sel.strong, nil, skip)
+}
+
+func attachRankedConsensusFallback(
+	dir, cwd, sessionID, asked, nudge string,
+	ranked []model.Session,
+	matched, strong []int,
+	seen, skip map[string]bool,
+	dryRun bool,
+) string {
+	rcLine, rcTok := rankedTouchedConsensusLineForPrompt(dir, cwd, asked, ranked, matched, strong, seen, skip)
+	if rcLine == "" || !lineAddsNewTargetPath(nudge, rcLine) {
+		return nudge
+	}
+	compact := compactTargetSupplementLine(nudge, rcLine)
+	if compact == "" {
+		return nudge
+	}
+	if !dryRun {
+		rememberInjectedIDs(dir, sessionID, rcTok)
+	}
+	return joinPromptAdvisories(nudge, compact)
+}
+
+func promptDigestBodyWithLead(dir, cwd, sessionID string, includeLead bool, ss []model.Session, confident bool, terms []string, idfOf map[string]float64, asked, nudge, rejectedWarning string, ranked []model.Session, matched, strong []int, skip map[string]bool) (string, bool) {
+	body, _, ok := promptDigestBodyWithLeadAndOverflowShown(dir, cwd, sessionID, includeLead, ss, confident, terms, idfOf, asked, nudge, rejectedWarning, ranked, matched, strong, skip, 0)
+	return body, ok
 }

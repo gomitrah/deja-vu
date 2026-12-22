@@ -3,7 +3,6 @@ package index
 import (
 	"fmt"
 	"github.com/vshulcz/deja-vu/internal/model"
-	"github.com/vshulcz/deja-vu/internal/policy"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -1113,53 +1112,6 @@ func TestFrictionSessionsCountsAndScopes(t *testing.T) {
 	}
 }
 
-// A settled wall leaves the surfaces that say what is still in the way, and
-// stays in TopFriction, which the history surfaces read (#5628).
-func TestASettledWallLeavesOpenFrictionOnly(t *testing.T) {
-	dir := frictionIgnoreStore(t)
-	walls := TopFriction(dir, 5, nil)
-	if len(walls) != 1 {
-		t.Fatalf("want one wall, got %d", len(walls))
-	}
-	if walls[0].Hash == 0 || len(WallHandle(walls[0].Hash)) != 8 {
-		t.Fatalf("wall has no handle: %+v", walls[0])
-	}
-	if _, ok := FindFriction(dir, nil); !ok {
-		t.Fatal("the wall is not open before any settle")
-	}
-	if err := policy.SettleWall(WallHandle(walls[0].Hash), time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if f, ok := FindFriction(dir, nil); ok {
-		t.Errorf("a settled wall is still open: %+v", f)
-	}
-	if len(TopFriction(dir, 5, nil)) != 1 {
-		t.Error("settling took the wall out of the history")
-	}
-}
-
-// The plan hook warns about walls a plan is about to meet; a settled one is
-// not something to warn about.
-func TestPlanFrictionSkipsASettledWall(t *testing.T) {
-	dir := planCorpus(t, 0)
-	t.Setenv("DEJA_POLICY_FILE", filepath.Join(t.TempDir(), "policy.json"))
-	out := PlanFrictionMatches(dir, planSteps("pytest_asyncio"), nil, 0)
-	if len(out) != 1 {
-		t.Fatalf("findings = %d, want 1", len(out))
-	}
-	// These sessions carry no start time, so the newest update stands in.
-	newest := NewestStart(out[0].Wall.Sessions)
-	if newest.IsZero() {
-		t.Fatal("no time for sessions that carry only an update")
-	}
-	if err := policy.SettleWall(WallHandle(out[0].Wall.Hash), newest.Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if out := PlanFrictionMatches(dir, planSteps("pytest_asyncio"), nil, 0); len(out) != 0 {
-		t.Errorf("a settled wall was reported on a plan: %+v", out)
-	}
-}
-
 func TestFrictionLineKeepsSpecificErrors(t *testing.T) {
 	for _, l := range []string{
 		"zsh:1: command not found: shellcheck",
@@ -1555,5 +1507,22 @@ func TestFrictionTextsAnswerOrFallBack(t *testing.T) {
 		if scans == 0 {
 			t.Errorf("%s file: answered without reading the sessions", name)
 		}
+	}
+}
+
+func TestOpenFrictionWhereFiltersCarriers(t *testing.T) {
+	dir := frictionStore(t, FrictionMinSessions+1)
+	walls := OpenFrictionWhere(dir, nil)
+	if len(walls) != 1 || len(walls[0].Sessions) != FrictionMinSessions+1 {
+		t.Fatalf("walls = %+v", walls)
+	}
+	ms := walls[0].Sessions
+	if got := OpenFrictionWhere(dir, func(m SessionMeta) bool {
+		return m.Key() == ms[0].Key() || m.Key() == ms[1].Key()
+	}); len(got) != 0 {
+		t.Fatalf("two eligible carriers = %+v", got)
+	}
+	if got := OpenFrictionWhere(dir, func(m SessionMeta) bool { return m.Key() != ms[0].Key() }); len(got) != 1 || len(got[0].Sessions) != FrictionMinSessions {
+		t.Fatalf("excluded carrier still counted = %+v", got)
 	}
 }

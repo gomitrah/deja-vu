@@ -232,7 +232,7 @@ func runHookPromptMode(dir string, stdin io.Reader, stdout io.Writer, plain bool
 	//
 	// The names are asked for once: each ask runs `git worktree list`, and in a
 	// repository with hundreds of worktrees that is tens of milliseconds.
-	names := cachedProjectNameCandidates(cwd)
+	names := hookProjectCandidates(dir, cwd)
 	projectKey := ""
 	if len(names) > 0 {
 		projectKey = names[0]
@@ -539,12 +539,6 @@ func selectPromptRankedCandidates(
 	promptStart := time.Now()
 	const promptSoftBudget = 1500 * time.Millisecond
 	ranked, matched, strong, naming, idfOf, err := index.ProjectRelevantNamingCut(dir, names, terms, prompt.Candidates, skip, cut)
-	// The rule every other surface applies: a promoted note goes in front of
-	// the transcript it was distilled from. This hook ranks sessions and never
-	// builds a search.Hit, so it had no note-over-source rule at all and the
-	// two slots below could go to the transcript while its own note waited
-	// behind it (#2803).
-	search.LiftNoteSessionsAligned(ranked, matched, strong, naming)
 	rankedAlreadyShown.Store(0)
 	for _, s := range ranked {
 		if skip[s.ID] {
@@ -700,7 +694,7 @@ func extractAllGuidancePaths(text string) map[string]bool {
 	for rawLine := range strings.SplitSeq(text, "\n") {
 		for adv := range strings.SplitSeq(rawLine, " | ") {
 			adv = strings.TrimSpace(adv)
-			if adv == "" || strings.HasPrefix(adv, standingLabel) || strings.HasPrefix(adv, "in .deja/memory.jsonl") {
+			if adv == "" || strings.HasPrefix(adv, standingLabel) {
 				continue
 			}
 			for _, p := range extractLeadTargetPaths(adv) {
@@ -752,7 +746,7 @@ func nudgeHasLocalizedGuidance(nudge string) bool {
 }
 
 func textHasLiveGuardrail(s string) bool {
-	for _, m := range []string{standingLabel, repoDecisionLabel, decisionLabel, modelOrderLabel, revertedLabel, breakageLabel} {
+	for _, m := range []string{standingLabel, decisionLabel, modelOrderLabel, revertedLabel, breakageLabel} {
 		if m != "" && strings.Contains(s, m) {
 			return true
 		}
@@ -824,27 +818,6 @@ func compactTargetSupplementLineWithPrefix(existing, candidate, prefix string, m
 		}
 	}
 	return out.String()
-}
-
-func attachRankedConsensusFallback(
-	dir, cwd, sessionID, asked, nudge string,
-	ranked []model.Session,
-	matched, strong []int,
-	seen, skip map[string]bool,
-	dryRun bool,
-) string {
-	rcLine, rcTok := rankedTouchedConsensusLineForPrompt(dir, cwd, asked, ranked, matched, strong, seen, skip)
-	if rcLine == "" || !lineAddsNewTargetPath(nudge, rcLine) {
-		return nudge
-	}
-	compact := compactTargetSupplementLine(nudge, rcLine)
-	if compact == "" {
-		return nudge
-	}
-	if !dryRun {
-		rememberInjectedIDs(dir, sessionID, rcTok)
-	}
-	return joinPromptAdvisories(nudge, compact)
 }
 
 func buildWeakPromptPointerBody(
@@ -929,11 +902,6 @@ func promptDigestBodyWithOverflowShown(dir, cwd, sessionID string, ss []model.Se
 	return promptDigestBodyWithLeadAndOverflowShown(dir, cwd, sessionID, !blockAlreadySentThisSession(dir, sessionID), ss, confident, terms, idfOf, asked, nudge, rejectedWarning, ranked, matched, strong, skip, extraMatches)
 }
 
-func promptDigestBodyWithLead(dir, cwd, sessionID string, includeLead bool, ss []model.Session, confident bool, terms []string, idfOf map[string]float64, asked, nudge, rejectedWarning string, ranked []model.Session, matched, strong []int, skip map[string]bool) (string, bool) {
-	body, _, ok := promptDigestBodyWithLeadAndOverflowShown(dir, cwd, sessionID, includeLead, ss, confident, terms, idfOf, asked, nudge, rejectedWarning, ranked, matched, strong, skip, 0)
-	return body, ok
-}
-
 func digestCarriesPromptSubject(dir, digestText string, shown []model.Session, cwdProjects, terms []string, idfOf map[string]float64) bool {
 	named := namedLeadTerms(terms, idfOf, index.TopIDF(dir))
 	shownInCallerScope := len(shown) > 0 && len(cwdProjects) > 0 && slices.Contains(cwdProjects, shown[0].Project)
@@ -959,7 +927,7 @@ func digestCarriesPromptSubject(dir, digestText string, shown []model.Session, c
 
 func promptDigestBodyWithLeadAndOverflowShown(dir, cwd, sessionID string, includeLead bool, ss []model.Session, confident bool, terms []string, idfOf map[string]float64, asked, nudge, rejectedWarning string, ranked []model.Session, matched, strong []int, skip map[string]bool, extraMatches int) (string, []model.Session, bool) {
 	hadDistinct := len(ss) >= 2 && search.HasDistinctDate(ss)
-	cwdProjects := cachedProjectNameCandidates(cwd)
+	cwdProjects := hookProjectCandidates(dir, cwd)
 	lead := ""
 	if includeLead {
 		lead = promptHookLead

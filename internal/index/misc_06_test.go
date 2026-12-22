@@ -451,15 +451,16 @@ func TestFixesForChecksSessionIgnoreAndTabSeparatedFailLine(t *testing.T) {
 	}
 }
 
-// writeNoteBatch drops a one-record sync batch holding a retracted note.
+// writeNoteBatch drops a one-record sync batch holding a retracted session.
 func writeNoteBatch(t *testing.T, dir string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	b, err := json.Marshal(SyncRecord{
-		Harness: "deja", SessionID: "deja-note-claude-a18", Project: "p", Role: "user",
-		Text: "[rejected] we no longer invalidate on write (from claude:a18, 2026-08-04)",
+		Harness: "claude", SessionID: "a18", Project: "p", Role: "user",
+		Text:      "we tried invalidating on write",
+		Lifecycle: "rejected", LifecycleNote: "we no longer invalidate on write", LifecycleAt: "2026-08-04",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -476,11 +477,11 @@ func importedNoteMeta(t *testing.T, dir string) SessionMeta {
 		t.Fatal(err)
 	}
 	for _, m := range metas {
-		if m.Harness == "deja" {
+		if m.Harness == "claude" && m.OrigID == "a18" {
 			return m
 		}
 	}
-	t.Fatal("no imported note in the index")
+	t.Fatal("no imported session in the index")
 	return SessionMeta{}
 }
 
@@ -509,152 +510,8 @@ func TestImportedNoteStateSurvivesRebuild(t *testing.T) {
 	if meta.Lifecycle != "rejected" {
 		t.Errorf("the rebuild dropped the retraction: lifecycle = %q", meta.Lifecycle)
 	}
-	if meta.OrigID != "deja-note-claude-a18" {
-		t.Errorf("the rebuild dropped what the note was: OrigID = %q", meta.OrigID)
-	}
-	if !IsPromotedNote(meta.Harness, meta.ID, meta.OrigID) {
-		t.Errorf("after the rebuild the note is no longer recognised as one: %s", meta.ID)
-	}
-}
-
-// #984 began recording the state on the manifest row without bumping the index
-// format, so a store that imported before it holds a row with none. The state
-// is in the note text, and a rebuild re-derives it (#1049).
-func TestImportedNoteStateDerivedFromTextWhenRowHasNone(t *testing.T) {
-	tmp := t.TempDir()
-	setHome(t, filepath.Join(tmp, "home"))
-	t.Setenv("USERPROFILE", filepath.Join(tmp, "home"))
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
-	t.Setenv("DEJA_CLAUDE_ROOT", filepath.Join(tmp, "claude"))
-	t.Setenv("DEJA_NOTES_FILE", filepath.Join(tmp, "notes.jsonl"))
-
-	exp := filepath.Join(tmp, "transfer")
-	writeNoteBatch(t, exp)
-	dir := filepath.Join(tmp, "index.db")
-	if _, err := Import(dir, exp); err != nil {
-		t.Fatal(err)
-	}
-	// What a pre-#984 import left behind: the records are there, the row knows
-	// nothing about them.
-	m, err := readManifest(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for k, meta := range m.Sessions {
-		meta.OrigID, meta.Lifecycle, meta.LifecycleNote, meta.LifecycleAt = "", "", "", ""
-		m.Sessions[k] = meta
-	}
-	if err := writeManifest(dir, m); err != nil {
-		t.Fatal(err)
-	}
-	if got := importedNoteMeta(t, dir).Lifecycle; got != "" {
-		t.Fatalf("the row still carries a state, the probe proves nothing: %q", got)
-	}
-	if err := Ensure(dir, "", true, nil); err != nil {
-		t.Fatal(err)
-	}
-	meta := importedNoteMeta(t, dir)
-	if meta.Lifecycle != "rejected" {
-		t.Errorf("the retraction was not re-derived: lifecycle = %q", meta.Lifecycle)
-	}
-	// Without the loader's "(from …, day)" tail, as the note reads where it was
-	// filed (#5053).
-	if meta.LifecycleNote != "we no longer invalidate on write" {
-		t.Errorf("the correction text was not re-derived: %q", meta.LifecycleNote)
-	}
-}
-
-// The states of promoted notes live in notes.jsonl, which never travels, and
-// import renames every session to imported-<hash>. So a decision retracted on
-// one machine arrived on the other as an accepted line with the newest
-// correction last (#975).
-func TestImportedNoteKeepsItsStateAndOrder(t *testing.T) {
-	tmp := t.TempDir()
-	setHome(t, filepath.Join(tmp, "home"))
-	t.Setenv("USERPROFILE", filepath.Join(tmp, "home"))
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
-	t.Setenv("DEJA_CLAUDE_ROOT", filepath.Join(tmp, "claude"))
-	t.Setenv("DEJA_NOTES_FILE", filepath.Join(tmp, "notes.jsonl"))
-
-	exp := filepath.Join(tmp, "transfer")
-	if err := os.MkdirAll(exp, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	var batch []byte
-	for _, r := range []SyncRecord{
-		{Harness: "deja", SessionID: "deja-note-claude-a18", Project: "p", Role: "user", Text: "[accepted] asked: raise the pool cap · outcome: raised (from claude:a18, 2026-08-04)"},
-		{Harness: "deja", SessionID: "deja-note-claude-a18", Project: "p", Role: "user", Text: "[rejected] made it worse (from claude:a18, 2026-08-04)"},
-	} {
-		b, err := json.Marshal(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		batch = append(batch, append(b, '\n')...)
-	}
-	if err := os.WriteFile(filepath.Join(exp, "deja-sync-x.jsonl"), batch, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(tmp, "index.db")
-	if _, err := Import(dir, exp); err != nil {
-		t.Fatal(err)
-	}
-
-	metas, err := AllMeta(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var found bool
-	for _, m := range metas {
-		if m.Harness != "deja" {
-			continue
-		}
-		found = true
-		if m.OrigID != "deja-note-claude-a18" {
-			t.Errorf("the imported note forgot what it was: OrigID = %q", m.OrigID)
-		}
-		if m.Lifecycle != "rejected" {
-			t.Errorf("the retraction did not travel: lifecycle = %q", m.Lifecycle)
-		}
-		if !IsPromotedNote(m.Harness, m.ID, m.OrigID) {
-			t.Errorf("an imported promoted note is not recognised as one: %s", m.ID)
-		}
-		s, ok, err := FindByPrefix(dir, m.ID)
-		if err != nil || !ok {
-			t.Fatalf("cannot read the imported note back: %v", err)
-		}
-		if len(s.Messages) != 2 {
-			t.Fatalf("got %d messages, want 2", len(s.Messages))
-		}
-		if got := s.Messages[0].Text; got[:10] != "[rejected]" {
-			t.Errorf("the note leads with %q, not the newest correction", got)
-		}
-	}
-	if !found {
-		t.Fatal("no imported note in the index")
-	}
-}
-
-// The state prefix is the only copy that crosses a machine boundary, so it has
-// to be read exactly: anything that is not one of deja's states is text, not a
-// state (#975).
-func TestNoteStateFromText(t *testing.T) {
-	for _, tc := range []struct {
-		in, state, note string
-		ok              bool
-	}{
-		{"[rejected] made it worse", "rejected", "made it worse", true},
-		{"[accepted] asked: … · outcome: …", "accepted", "asked: … · outcome: …", true},
-		{"[superseded] replaced by the other one", "superseded", "replaced by the other one", true},
-		{"[stale]", "stale", "", true},
-		{"[approved-by-ceo] not a state deja knows", "", "", false},
-		{"no bracket at all", "", "", false},
-		{"[]", "", "", false},
-		{"[unterminated", "", "", false},
-	} {
-		state, note, ok := noteStateFromText(tc.in)
-		if state != tc.state || note != tc.note || ok != tc.ok {
-			t.Errorf("noteStateFromText(%q) = (%q, %q, %v), want (%q, %q, %v)", tc.in, state, note, ok, tc.state, tc.note, tc.ok)
-		}
+	if meta.OrigID != "a18" {
+		t.Errorf("the rebuild dropped what the session was: OrigID = %q", meta.OrigID)
 	}
 }
 
@@ -2777,6 +2634,75 @@ func TestKeepFreshSlowCheckDoesNotStarveLockTakers(t *testing.T) {
 	})
 }
 
+func TestKeepFreshSharesCheckStampAcrossKeepers(t *testing.T) {
+	dir, path := keepFreshStore(t)
+	stop1 := KeepFresh(dir, time.Hour, nil, io.Discard)
+	k1 := keptFresh(dir)
+	waitUntil(t, "keeper 1 first check", k1.checkedOnce)
+	stop1()
+
+	before := indexedBytes(t, dir)
+	writeLines(t, path, claudeLine("s1", "2026-01-01T00:01:00Z", "heron lantern"), claudeLine("s1", "2026-01-01T00:02:00Z", "quartz meadow"))
+
+	var stale2 atomic.Int32
+	stop2 := KeepFresh(dir, time.Hour, func() { stale2.Add(1) }, io.Discard)
+	defer stop2()
+	k2 := keptFresh(dir)
+	waitUntil(t, "keeper 2 first check", k2.checkedOnce)
+	if got := indexedBytes(t, dir); got != before {
+		t.Fatalf("keeper 2 walked despite fresh check stamp: %d -> %d bytes", before, got)
+	}
+	if n := stale2.Load(); n != 0 {
+		t.Fatalf("keeper 2 fired onStale %d times on fresh stamp", n)
+	}
+
+	// Explicit kick ignores the fresh stamp and absorbs the append.
+	kickKeeper(k2)
+	if got := indexedBytes(t, dir); got <= before {
+		t.Fatalf("explicit kick did not absorb append: %d -> %d bytes", before, got)
+	}
+
+	// A stale verdict written by keeper 2 is adopted by keeper 3 without re-firing onStale.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	kickKeeper(k2)
+	if n := stale2.Load(); n != 1 {
+		t.Fatalf("keeper 2 fired onStale %d times after removal, want 1", n)
+	}
+	stop2()
+
+	var stale3 atomic.Int32
+	stop3 := KeepFresh(dir, time.Hour, func() { stale3.Add(1) }, io.Discard)
+	defer stop3()
+	k3 := keptFresh(dir)
+	waitUntil(t, "keeper 3 first check", k3.checkedOnce)
+	if n := stale3.Load(); n != 0 {
+		t.Fatalf("keeper 3 re-fired onStale %d times on fresh stale stamp, want 0", n)
+	}
+	c, err := EnsureForSearchCoverage(dir, query.Options{All: true}, io.Discard)
+	if err != nil || !c.Stale {
+		t.Fatalf("keeper 3 coverage after adopting stale stamp: %+v err=%v", c, err)
+	}
+	stop3()
+
+	// An expired stamp lets the next keeper walk again.
+	stampPath := filepath.Join(dir, "keepfresh.stamp")
+	oldStamp := Stamp(dir)
+	oldLine := fmt.Sprintf("%d 0 0 0 %s\n", time.Now().Add(-2*time.Hour).UnixNano(), oldStamp)
+	if err := os.WriteFile(stampPath, []byte(oldLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stale4 atomic.Int32
+	stop4 := KeepFresh(dir, time.Hour, func() { stale4.Add(1) }, io.Discard)
+	defer stop4()
+	k4 := keptFresh(dir)
+	waitUntil(t, "keeper 4 first check", k4.checkedOnce)
+	if n := stale4.Load(); n != 1 {
+		t.Fatalf("keeper 4 did not re-walk after expired stamp: onStale=%d, want 1", n)
+	}
+}
+
 // A search in the same process holds the lock while it reads. The keeper
 // waits it out rather than taking it for a build and calling the index stale.
 func TestKeepFreshWaitsOutASearchHoldingTheLock(t *testing.T) {
@@ -2809,7 +2735,7 @@ func TestKeepFreshWaitsOutASearchHoldingTheLock(t *testing.T) {
 	if err2 != nil || !ok2 {
 		t.Fatalf("lock: ok=%v err=%v", ok2, err2)
 	}
-	k.check(func() { handed.Add(1) }, io.Discard, false)
+	k.check(func() { handed.Add(1) }, io.Discard, checkKick)
 	unlock2()
 	if s, err := EnsureForSearchStale(dir, query.Options{All: true}, io.Discard); err != nil || s {
 		t.Fatalf("a build in flight left a stale verdict behind: stale=%v err=%v", s, err)

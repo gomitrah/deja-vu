@@ -1,3 +1,5 @@
+//go:build dejabench
+
 package main
 
 import (
@@ -9,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/vshulcz/deja-vu/internal/sources"
 )
 
 func TestMeasureLiveRepoIsStrictlyReadOnlyAndInvalidatesStamps(t *testing.T) {
@@ -143,24 +147,23 @@ func TestMeasureLiveRepoIsStrictlyReadOnlyAndInvalidatesStamps(t *testing.T) {
 		}
 	}
 
-	// Same-second + same-size rewrite of .deja/notes.jsonl must invalidate immediately.
-	dejaDir := filepath.Join(proj, ".deja")
-	if err = os.MkdirAll(dejaDir, 0o755); err != nil {
+	// Same-second + same-size rewrite of personal notes.jsonl must invalidate immediately.
+	notesPath := sources.NotesFile()
+	if err = os.MkdirAll(filepath.Dir(notesPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	repoNotesPath := filepath.Join(dejaDir, "notes.jsonl")
 	fixed := time.Now().Truncate(time.Second)
-	noteLineA := `{"kind":"promoted","session":"claude:s1","project":"payments","title":"Settlement relay","text":"Keep fence epoch alpha guard inside settlement_relay.go before batch dispatch","src":"claude","state":"accepted","ts":"2026-07-01T10:00:00Z"}` + "\n"
-	noteLineB := `{"kind":"promoted","session":"claude:s1","project":"payments","title":"Settlement relay","text":"Keep fence epoch bravo guard inside settlement_relay.go before batch dispatch","src":"claude","state":"accepted","ts":"2026-07-01T10:00:00Z"}` + "\n"
+	noteLineA := `{"project":"payments","text":"Keep fence epoch alpha guard inside settlement_relay.go before batch dispatch","ts":"2026-07-01T10:00:00Z"}` + "\n"
+	noteLineB := `{"project":"payments","text":"Keep fence epoch bravo guard inside settlement_relay.go before batch dispatch","ts":"2026-07-01T10:00:00Z"}` + "\n"
 	if len(noteLineA) != len(noteLineB) {
 		t.Fatalf("test bug: expected equal note lengths, got %d vs %d", len(noteLineA), len(noteLineB))
 	}
 	writeNote := func(body string) {
 		t.Helper()
-		if wErr := os.WriteFile(repoNotesPath, []byte(body), 0o644); wErr != nil {
+		if wErr := os.WriteFile(notesPath, []byte(body), 0o600); wErr != nil {
 			t.Fatal(wErr)
 		}
-		if wErr := os.Chtimes(repoNotesPath, fixed, fixed); wErr != nil {
+		if wErr := os.Chtimes(notesPath, fixed, fixed); wErr != nil {
 			t.Fatal(wErr)
 		}
 	}
@@ -168,16 +171,16 @@ func TestMeasureLiveRepoIsStrictlyReadOnlyAndInvalidatesStamps(t *testing.T) {
 	writeNote(noteLineA)
 	outA := fileHookLineOutsideWithMode(idxDir, proj, relayFile, "", true, nil)
 	if !strings.Contains(outA, "fence epoch alpha guard") {
-		t.Fatalf("expected repo note A in hook output, got %q", outA)
+		t.Fatalf("expected note A in hook output, got %q", outA)
 	}
 
 	writeNote(noteLineB)
 	outB := fileHookLineOutsideWithMode(idxDir, proj, relayFile, "", true, nil)
 	if !strings.Contains(outB, "fence epoch bravo guard") {
-		t.Fatalf("same-second same-size .deja/notes.jsonl overwrite stayed stale: got %q", outB)
+		t.Fatalf("same-second same-size notes.jsonl overwrite stayed stale: got %q", outB)
 	}
 
-	if err = os.Remove(repoNotesPath); err != nil {
+	if err = os.Remove(notesPath); err != nil {
 		t.Fatal(err)
 	}
 	// DEJA_POLICY_FILE mutation must invalidate policy + hook output immediately.
@@ -368,5 +371,55 @@ func TestLookupStemSuffixVariantsMatchesLinearScan(t *testing.T) {
 		if strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Fatalf("lookupStemSuffixVariants(%q) = %v, want %v", q, got, want)
 		}
+	}
+}
+
+func TestLiveBenchProjectNames(t *testing.T) {
+	if names := liveBenchProjectNames("/Users/alex/work/app"); len(names) == 0 {
+		t.Fatal("expected liveBenchProjectNames to return non-empty slice")
+	}
+}
+
+func TestEvalPromptTurn0ReadOnlyOmitsLeadAndStaysConcise(t *testing.T) {
+	tmp := hermeticEnv(t)
+	idxDir := filepath.Join(tmp, "index.db")
+	t.Setenv("DEJA_INDEX_DIR", idxDir)
+	claudeRoot := os.Getenv("DEJA_CLAUDE_ROOT")
+
+	proj := filepath.Join(tmp, "work", "payments")
+	if err := os.MkdirAll(filepath.Join(proj, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proj, "go.mod"), []byte("module example.com/payments\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	relayFile := filepath.Join(proj, "settlement_relay.go")
+	if err := os.WriteFile(relayFile, []byte("package payments\n\nfunc DispatchSettlementBatch() error { return nil }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	writeClaudeFixture(t, filepath.Join(claudeRoot, "payments", "s1.jsonl"), "s1", []string{
+		fmt.Sprintf(`{"type":"user","sessionId":"s1","cwd":%q,"timestamp":"2026-03-01T10:00:00Z","message":{"role":"user","content":"investigate backoff scheduling jitter"}}`, proj),
+		fmt.Sprintf(`{"type":"assistant","sessionId":"s1","cwd":%q,"timestamp":"2026-03-01T10:01:00Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":%q,"old_string":"nil","new_string":"nil"}}]}}`, proj, relayFile),
+		fmt.Sprintf(`{"type":"assistant","sessionId":"s1","cwd":%q,"timestamp":"2026-03-01T10:02:00Z","message":{"role":"assistant","content":"Settled on epoch fencing tokens in settlement_relay.go so workers abort stale dispatches."}}`, proj),
+	})
+	writeClaudeFixture(t, filepath.Join(claudeRoot, "payments", "s2.jsonl"), "s2", []string{
+		fmt.Sprintf(`{"type":"user","sessionId":"s2","cwd":%q,"timestamp":"2026-03-02T10:00:00Z","message":{"role":"user","content":"check coordinator standby lease"}}`, proj),
+		fmt.Sprintf(`{"type":"assistant","sessionId":"s2","cwd":%q,"timestamp":"2026-03-02T10:01:00Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"e2","name":"Edit","input":{"file_path":%q,"old_string":"nil","new_string":"nil"}}]}}`, proj, relayFile),
+		fmt.Sprintf(`{"type":"assistant","sessionId":"s2","cwd":%q,"timestamp":"2026-03-02T10:02:00Z","message":{"role":"assistant","content":"Confirmed epoch fencing validates settlement_relay dispatches."}}`, proj),
+	})
+
+	if _, err := captureRun(t, "index"); err != nil {
+		t.Fatal(err)
+	}
+	out := evalPromptTurn0ReadOnly(idxDir, proj, "settlement relay epoch fencing", []string{"payments"}, nil)
+	if out == "" {
+		t.Fatalf("expected non-empty Turn-0 read-only recall output")
+	}
+	if strings.Contains(out, promptHookLead) {
+		t.Fatalf("expected evalPromptTurn0ReadOnly to omit promptHookLead preamble, got %q", out)
+	}
+	if len(out) > 900 {
+		t.Fatalf("expected steady-state Turn-0 output <= 900 bytes, got %d: %q", len(out), out)
 	}
 }

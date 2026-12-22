@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strconv"
@@ -23,8 +24,10 @@ import (
 	"github.com/vshulcz/deja-vu/internal/model"
 	"github.com/vshulcz/deja-vu/internal/policy"
 	"github.com/vshulcz/deja-vu/internal/proc"
+	"github.com/vshulcz/deja-vu/internal/refresh"
 	"github.com/vshulcz/deja-vu/internal/search"
 	"github.com/vshulcz/deja-vu/internal/sources"
+	"github.com/vshulcz/deja-vu/internal/usage"
 )
 
 // hookDigestTTL bounds how long a cached session-start digest is considered
@@ -276,6 +279,7 @@ var (
 	readOnlyEvalSeq         atomic.Uint64
 	activeReadOnlyEvalEpoch atomic.Uint64
 	leaveReadOnlyIndexBatch func()
+	leaveReadOnlyUsage      func()
 )
 
 // enterReadOnlyEval enters a read-only evaluation scope and returns an
@@ -285,21 +289,27 @@ func enterReadOnlyEval() func() {
 	if readOnlyEvalDepth.Add(1) == 1 {
 		activeReadOnlyEvalEpoch.Store(readOnlyEvalSeq.Add(1))
 		leaveReadOnlyIndexBatch = index.EnterReadOnlyBatch()
+		leaveReadOnlyUsage = usage.EnterReadOnly()
 	}
 	readOnlyEvalMu.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			readOnlyEvalMu.Lock()
-			var leave func()
+			var leaveIdx, leaveUsage func()
 			if readOnlyEvalDepth.Add(-1) == 0 {
 				activeReadOnlyEvalEpoch.Store(0)
-				leave = leaveReadOnlyIndexBatch
+				leaveIdx = leaveReadOnlyIndexBatch
 				leaveReadOnlyIndexBatch = nil
+				leaveUsage = leaveReadOnlyUsage
+				leaveReadOnlyUsage = nil
 			}
 			readOnlyEvalMu.Unlock()
-			if leave != nil {
-				leave()
+			if leaveUsage != nil {
+				leaveUsage()
+			}
+			if leaveIdx != nil {
+				leaveIdx()
 			}
 		})
 	}
@@ -333,39 +343,9 @@ func writeHookCacheEntry(dir, cwd string, e hookCacheEntry) {
 // O_CREATE|O_EXCL, reclaiming unheld claims. When a freshly created file is
 // empty (parsed is false), held uses modTime.
 func claimDetachedSentinel(sentinel string, held func(now time.Time, claim warmupClaim, parsed bool, modTime time.Time) bool) (int64, bool) {
-	if err := atomicfile.MkdirSharedAll(filepath.Dir(sentinel)); err != nil {
-		return 0, false
-	}
-	now := time.Now()
-	f, err := atomicfile.OpenSharedFile(sentinel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		if !os.IsExist(err) {
-			return 0, false
-		}
-		b, readErr := os.ReadFile(sentinel)
-		fi, statErr := os.Stat(sentinel)
-		if readErr == nil && statErr == nil {
-			claim, parsed := parseWarmupClaim(b)
-			if held(now, claim, parsed, fi.ModTime()) {
-				return 0, false
-			}
-			_ = os.Remove(sentinel)
-		} else if !os.IsNotExist(readErr) && !os.IsNotExist(statErr) {
-			return 0, false
-		}
-		f, err = atomicfile.OpenSharedFile(sentinel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return 0, false
-		}
-	}
-	stamp := now.UnixNano()
-	_, writeErr := fmt.Fprintln(f, stamp)
-	closeErr := f.Close()
-	if writeErr != nil || closeErr != nil {
-		_ = os.Remove(sentinel)
-		return 0, false
-	}
-	return stamp, true
+	return refresh.ClaimSentinel(sentinel, func(now time.Time, claim refresh.Claim, parsed bool, modTime time.Time) bool {
+		return held(now, fromRefreshClaim(claim), parsed, modTime)
+	})
 }
 
 func hookRefreshClaimHeld(now time.Time, claim warmupClaim, parsed bool, modTime time.Time) bool {
@@ -375,10 +355,47 @@ func hookRefreshClaimHeld(now time.Time, claim warmupClaim, parsed bool, modTime
 	return within(now.Sub(modTime), 2*time.Minute)
 }
 
+// hookRefreshCooldown suppresses back-to-back detached refreshes for the same
+// project after one finishes, including projects with an empty digest.
+const hookRefreshCooldown = hookDigestTTL
+
+func hookRefreshDonePath(dir, cwd string) string {
+	return hookCachePath(dir, cwd) + ".done"
+}
+
+func hookRefreshCompletedRecently(dir, cwd string, now time.Time) bool {
+	b, err := os.ReadFile(hookRefreshDonePath(dir, cwd))
+	if err != nil {
+		return false
+	}
+	ns, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil {
+		return false
+	}
+	return within(now.Sub(time.Unix(0, ns)), hookRefreshCooldown)
+}
+
+func recordHookRefreshDone(dir, cwd string, now time.Time) {
+	if inReadOnlyEval() {
+		return
+	}
+	p := hookRefreshDonePath(dir, cwd)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return
+	}
+	_ = atomicfile.Write(p, []byte(strconv.FormatInt(now.UnixNano(), 10)+"\n"), 0o600)
+}
+
 // requestHookRefresh spawns a detached `deja hook-refresh` for cwd; a
 // same-named sentinel prevents stampedes. Best effort by design.
 func requestHookRefresh(dir, cwd string) {
 	if os.Getenv("DEJA_HOOK_REFRESH") != "" || inReadOnlyEval() {
+		return
+	}
+	if hookRefreshCompletedRecently(dir, cwd, time.Now()) {
+		return
+	}
+	if rebuildInProgress(dir) || warmupRunning(dir) {
 		return
 	}
 	sentinel := hookCachePath(dir, cwd) + ".refreshing"
@@ -393,7 +410,7 @@ func requestHookRefresh(dir, cwd string) {
 		return
 	}
 	cmd := proc.CommandContext(context.Background(), exe, "hook-refresh")
-	cmd.Env = append(os.Environ(), "DEJA_HOOK_REFRESH=1", "CLAUDE_PROJECT_DIR="+cwd)
+	cmd.Env = append(refresh.ChildMemoryEnv(os.Environ()), "DEJA_HOOK_REFRESH=1", "CLAUDE_PROJECT_DIR="+cwd)
 	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {
 		_ = os.Remove(sentinel)
@@ -412,12 +429,7 @@ func requestHookRefresh(dir, cwd string) {
 // startRefresher starts the detached process and names it. Under `go test` the
 // executable is the test binary; spawning it as a refresher would rerun the
 // suite (and hung the Windows runner).
-var startRefresher = func(cmd *exec.Cmd) (int, error) {
-	if strings.HasSuffix(strings.TrimSuffix(cmd.Path, ".exe"), ".test") {
-		return 0, nil
-	}
-	return proc.StartDetachedPID(cmd)
-}
+var startRefresher = refresh.DefaultStarter
 
 // runHookRefresh recomputes the session-start digest for the cwd in the
 // environment and rewrites its cache entry.
@@ -434,29 +446,25 @@ func runHookRefresh(dir string) {
 		}
 	}()
 	// The digest is recomputed from the index, so refreshing it off a stale
-	// index only re-serves the same snapshot: a project whose newest session
-	// reversed an earlier decision kept handing the agent the earlier one for
-	// as long as the user went without running the CLI (#913). This runs
-	// detached, off the startup path, so the incremental build costs the hook
-	// nothing; a directory that cannot be written stays stale, as before.
-	//
-	// It never waits for the index lock, not even for a first build or a
-	// floor rebuild. A refresher is started per prompt per project, detached
-	// and with no terminal to close it with, so waiting let every later one
-	// queue behind a holder that never let go: dozens of idle refreshers alive
-	// for hours. Busy means another deja is bringing the index up to date; the
-	// sentinel stays, so the next prompt asks again once it ages out.
+	// index only re-serves the same snapshot. Never wait for the index lock;
+	// if another deja holds it, keep the sentinel so back-to-back hooks back
+	// off instead of stampeding. Abandoned sentinels are pruned later by
+	// refresh.PruneCacheArtifacts.
+	_, _ = refresh.PruneCacheArtifacts(dir, time.Now(), processStart)
 	if b, err := index.EnsureNoWait(dir, nil); err != nil || b {
 		busy = b
 		return
 	}
-	captureAndAutoEvolveRepoMemory(dir, cwd)
+	index.ReleaseCaches()
+	debug.FreeOSMemory()
+	requestDetachedTeamSync(dir)
 	orientRepoTreeTo(dir, cwd)
 	if root := safeScanRoot(cwd); root != "" && root != filepath.Clean(cwd) {
 		orientRepoTreeTo(dir, root)
 	}
 	loadRepoSymbolMapTo(dir, cwd)
 	writeHookCacheEntry(dir, cwd, hookDigestEntryFor(dir, ""))
+	recordHookRefreshDone(dir, cwd, time.Now())
 }
 
 // hookDigestResultFor is hookDigestResult for a caller that was told which
@@ -567,16 +575,13 @@ func hookDigestBuild(dir, fromPayload string, exclude []string, variants bool, c
 	// manifest still describes, and this path answers from them (#800).
 	if !index.HasManifest(dir) || !index.IsCurrentVersion(dir) || index.HookDamaged(dir) {
 		requestWarmupIfIdle(dir)
-		if repo, repoProj := repoMemoryDigestAndProject(cwd, pol, changedTaskFiles(cwd)...); repo != "" {
-			return hookCacheEntry{Digest: strings.TrimRight(repo, "\n"), Projects: []string{repoProj}}
-		}
 		return hookCacheEntry{}
 	}
 	// The two git probes (worktree list for identity, status/log for the
 	// task signal) are independent forks — overlap them.
 	taskCh := make(chan []string, 1)
 	go func() { taskCh <- changedTaskFiles(cwd) }()
-	names := digest.ProjectNameCandidates(cwd)
+	names := hookProjectCandidates(dir, cwd)
 	mark("names+worktrees")
 	// The standing decisions are scoped by the same trust policy as the session
 	// digest: a project the policy withholds from auto-activation must not leak
@@ -587,7 +592,6 @@ func hookDigestBuild(dir, fromPayload string, exclude []string, variants bool, c
 			allowedNames = append(allowedNames, n)
 		}
 	}
-	conventions := projectConventions(allowedNames)
 	var ss []model.Session
 	seen := map[string]bool{}
 	lookupNames := names
@@ -602,14 +606,6 @@ func hookDigestBuild(dir, fromPayload string, exclude []string, variants bool, c
 	}
 	taskFiles := <-taskCh
 	mark("git-taskfiles")
-	// The repository's committed entries sit with the standing decisions,
-	// ranked with task-relevant entries first, and stay out of the session
-	// list below so one entry is not said twice.
-	repo, repoProj := repoMemoryDigestAndProject(cwd, pol, taskFiles...)
-	if repo != "" {
-		conventions = joinBlocks(conventions, repo)
-		allowedNames = appendProjectIfMissing(allowedNames, repoProj)
-	}
 	// Four times what a safe-mode digest serves, so the novelty ordering below
 	// has something to choose from. Without changed files this used to be three
 	// — exactly what the digest serves — so every candidate had just been shown,
@@ -708,11 +704,7 @@ func hookDigestBuild(dir, fromPayload string, exclude []string, variants bool, c
 			variant = kept
 		}
 		if len(variant) == 0 {
-			// A project can have settled decisions and no recent session left to
-			// show them (the transcript was forgotten, or aged past the window).
-			// The standing decisions still apply, so serve them alone rather than
-			// going out empty.
-			combined := conventions
+			combined := ""
 			if withheld == 0 {
 				combined = joinBranchAndRadar(combined, branchBlock(exclude...), radarBlock(exclude...))
 			}
@@ -778,20 +770,12 @@ func hookDigestBuild(dir, fromPayload string, exclude []string, variants bool, c
 		if withheld == 0 {
 			text = joinBranchAndRadar(text, branchBlock(exclude...), radarBlock(exclude...))
 		}
-		// The project's standing decisions lead the block: they are the user's own
-		// settled choices, and an agent should read them before the session digest,
-		// not after. Query-independent, so a convention surfaces even when nothing
-		// in the task names it — the gap plain recall cannot close.
-		if conventions != "" {
-			text = conventions + "\n" + text
-		}
-		mark("conventions")
 		// The candidates that never made it into the digest were never served:
 		// counting their transcripts here inflated the distillation ratio deja
 		// prints about itself (1 session distilled, 3 sessions' bytes claimed).
 		// The projects behind what actually went out, so the injection log can be
 		// held to a rule or a forget without reading the digest's prose (#2349).
-		projs := appendProjectIfMissing(digestProjects(variant, envFrom), repoProj)
+		projs := digestProjects(variant, envFrom)
 		return hookCacheEntry{Digest: text, Sessions: result.Sessions, Raw: result.RawBytes, TaskMatched: matched, Withheld: withheld, IDs: result.IDs, Projects: projs}
 	}
 	entry = render(exclude)
@@ -820,21 +804,6 @@ func resolveHookCWD(fromPayload string) string {
 		return ""
 	}
 	return cwd
-}
-
-func repoMemoryDigestAndProject(cwd string, pol policy.Policy, taskFiles ...string) (string, string) {
-	repo := repoMemoryBlock(cwd, pol, taskFiles...)
-	if repo == "" {
-		return "", ""
-	}
-	return repo, sources.RepoMemoryProject(sources.RepoRoot(cwd))
-}
-
-func appendProjectIfMissing(projs []string, proj string) []string {
-	if proj != "" && !slices.Contains(projs, proj) {
-		return append(projs, proj)
-	}
-	return projs
 }
 
 // digestProjects names the projects a session-start digest was built from: the
@@ -885,7 +854,7 @@ func warmupJustRequested(dir string) bool {
 // from the future makes the age negative, and a bare "age < limit" took it
 // for fresh for as long as the clock stayed behind.
 func within(age, limit time.Duration) bool {
-	return age < limit && age > -limit
+	return refresh.Within(age, limit)
 }
 
 // warmupLooksDead reports whether the build the sentinel stands for has
@@ -902,92 +871,36 @@ func warmupLooksDead(dir string, now time.Time, stamp int64) bool {
 
 const (
 	warmupCooldown = 90 * time.Second
-	warmupDoneFile = "warmup.done"
+	warmupDoneFile = refresh.DoneFile
 )
 
 func recordWarmupCompleted(dir string) {
-	if err := atomicfile.MkdirSharedAll(dir); err != nil {
-		return
-	}
-	_ = atomicfile.NewStore(dir).Write(warmupDoneFile, []byte(strconv.FormatInt(time.Now().UnixNano(), 10)+"\n"))
-}
-
-func warmupCompletedRecently(dir string, now time.Time) bool {
-	b, err := os.ReadFile(filepath.Join(dir, warmupDoneFile))
-	if err != nil {
-		return false
-	}
-	stamp, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
-	if err != nil {
-		return false
-	}
-	return within(now.Sub(time.Unix(0, stamp)), warmupCooldown)
+	refresh.RecordDone(dir, time.Now())
 }
 
 func requestWarmup(dir string) {
-	if os.Getenv("DEJA_WARMUP_SENTINEL") != "" || installBuildsIndex || index.Manual() || inReadOnlyEval() {
+	if installInProgress || index.Manual() || inReadOnlyEval() {
 		return
 	}
-	if err := atomicfile.MkdirSharedAll(dir); err != nil {
-		return
-	}
-	sentinel := filepath.Join(dir, "warmup.sentinel")
-	now := time.Now()
-	if _, statErr := os.Stat(sentinel); os.IsNotExist(statErr) && planIndexReady(dir) && warmupCompletedRecently(dir, now) {
-		return
-	}
-	f, err := atomicfile.OpenSharedFile(sentinel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		if !os.IsExist(err) {
-			return
-		}
-		b, readErr := os.ReadFile(sentinel)
-		claim, parsed := parseWarmupClaim(b)
-		// The claim is the O_EXCL create; the stamp lands a moment later. A
-		// sentinel read inside that window is empty, and treating empty as
-		// unreadable made the second hook delete another hook's claim and
-		// spawn a build of its own — two rebuilds over one directory whenever
-		// two projects started together (#1065). The file's own mtime says
-		// when the claim was made.
-		if readErr == nil && !parsed {
-			if fi, statErr := os.Stat(sentinel); statErr == nil {
-				claim, parsed = warmupClaim{stamp: fi.ModTime().UnixNano()}, true
-			}
-		}
-		// A claim stands while its owner runs, however long since its last
-		// progress report: under I/O contention a live worker went quiet for
-		// two minutes and a second, then a third, was started beside it
-		// (#5719).
-		if readErr == nil && parsed && warmupClaimHeld(dir, now, claim) {
-			return
-		}
-		if os.Remove(sentinel) != nil {
-			return
-		}
-		f, err = atomicfile.OpenSharedFile(sentinel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return
-		}
-	}
-	if _, err = fmt.Fprintln(f, now.UnixNano()); err != nil {
-		_ = f.Close()
-		return
-	}
-	if err = f.Close(); err != nil {
-		return
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return
-	}
-	if err := spawnWarmup(exe, sentinel); err != nil {
-		return
-	}
+	sentinel := filepath.Join(dir, refresh.SentinelFile)
+	refresh.RequestIndex(dir, refresh.RequestOptions{
+		Cooldown:   warmupCooldown,
+		IndexReady: planIndexReady(dir),
+		RetryAfter: warmupRetryAfter,
+		DeadAfter:  warmupDeadAfter,
+		StatusPresent: func(d string) bool {
+			return readWarmupStatus(d) != nil
+		},
+		ProcessStart: processStart,
+		Starter: func(cmd *exec.Cmd) (int, error) {
+			return 0, spawnWarmup(cmd.Path, sentinel)
+		},
+	})
 }
 
 func startDetachedWarmup(exe, sentinel string) error {
 	cmd := proc.CommandContext(context.Background(), exe, "index")
-	cmd.Env = append(os.Environ(), "DEJA_WARMUP_SENTINEL="+sentinel)
+	cmd.Env = append(refresh.ChildMemoryEnv(os.Environ()), refresh.SentinelEnv+"="+sentinel)
 	// The child clears the sentinel only while it still holds this claim.
 	b, err := os.ReadFile(sentinel)
 	claim, claimed := parseWarmupClaim(b)

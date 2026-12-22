@@ -35,7 +35,7 @@
 <link rel="apple-touch-icon" href="../assets/icon.svg">
 <link rel="sitemap" type="application/xml" href="https://vshulcz.github.io/deja-vu/sitemap.xml">
 <link rel="describedby" type="text/markdown" href="https://vshulcz.github.io/deja-vu/llms.txt">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Recover Context After Claude Code Compaction", "description": "What a context compaction keeps and what it silently drops — measured over 43 real compactions — and how to recover the commands, errors and edits the summary left out.", "url": "https://vshulcz.github.io/deja-vu/guide/after-compaction.html", "inLanguage": "en", "author": {"@type": "Person", "name": "vshulcz"}, "publisher": {"@type": "Person", "name": "vshulcz"}, "mainEntityOfPage": {"@type": "WebPage", "@id": "https://vshulcz.github.io/deja-vu/guide/after-compaction.html"}, "isPartOf": {"@type": "WebSite", "name": "deja-vu", "url": "https://vshulcz.github.io/deja-vu/"}, "datePublished": "2026-08-24", "dateModified": "2026-11-24"}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Recover Context After Claude Code Compaction", "description": "What a context compaction keeps and what it silently drops — measured over 43 real compactions — and how to recover the commands, errors and edits the summary left out.", "url": "https://vshulcz.github.io/deja-vu/guide/after-compaction.html", "inLanguage": "en", "author": {"@type": "Person", "name": "vshulcz"}, "publisher": {"@type": "Person", "name": "vshulcz"}, "mainEntityOfPage": {"@type": "WebPage", "@id": "https://vshulcz.github.io/deja-vu/guide/after-compaction.html"}, "isPartOf": {"@type": "WebSite", "name": "deja-vu", "url": "https://vshulcz.github.io/deja-vu/"}, "datePublished": "2026-08-24", "dateModified": "2026-12-21"}</script>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"deja-vu","item":"https://vshulcz.github.io/deja-vu/"},{"@type":"ListItem","position":2,"name":"After compaction","item":"https://vshulcz.github.io/deja-vu/guide/after-compaction.html"}]}</script>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"What does context compaction actually keep?","acceptedAnswer":{"@type":"Answer","text":"Measured over 43 real compactions: 77% of the decisions survived the summary and 0.2% of the commands that had been run. Reasoning is summarised; the exact invocations, error text and edited spans are dropped."}},{"@type":"Question","name":"Can I recover what a compaction dropped?","acceptedAnswer":{"@type":"Answer","text":"Yes, if the full transcript is still on disk. Harnesses write the whole session to a log file; the compaction only shortens what is in the model context, not what was written."}},{"@type":"Question","name":"How do I stop losing work to compaction?","acceptedAnswer":{"@type":"Answer","text":"Index the transcripts and let the agent search them, so the summary stops being the only copy. Indexing before compaction runs keeps the session searchable even after the window collapses."}}]}</script>
 <style>
@@ -65,6 +65,7 @@
 <a href="getting-started.html">Getting started</a>
 <a href="agents.html">Agents &amp; MCP</a>
 <a href="search.html">Search</a>
+<a href="team-memory.html">Team memory</a>
 <a href="commands.html">CLI reference</a>
 <a href="configuration.html">Configuration</a>
 <a href="harnesses.html">Harnesses</a>
@@ -88,7 +89,7 @@
 <a href="one-rules-file.html">One rules file</a>
 <a href="token-cost.html">What memory costs</a>
 </details>
-<details class="grpfold"><summary>Session history <span class="n">13</span></summary>
+<details class="grpfold"><summary>Session history <span class="n">12</span></summary>
 <a href="where-sessions-are-stored.html">Where history lives</a>
 <a href="find-a-session.html">Finding a session</a>
 <a href="codex-history.html">Codex history</a>
@@ -96,7 +97,6 @@
 <a href="codex-resume-session.html">Codex resume</a>
 <a href="export-conversations.html">Exporting sessions</a>
 <a href="sync-across-machines.html">Across machines</a>
-<a href="repo-memory.html">Repo memory</a>
 <a href="auditing-agents.html">Auditing an agent</a>
 <a href="credentials-in-transcripts.html">Credentials in transcripts</a>
 <a href="recover-a-deleted-session.html">Recover a deleted session</a>
@@ -289,7 +289,7 @@
 <p><code>deja stats</code> reports the raw tool calls before the first edit after compaction, with incomplete observations kept separate. See the <a href="https://github.com/vshulcz/deja-vu/blob/main/docs/compaction.md">compaction reference</a> for capture limits and privacy controls.</p>
 <h3>Afterwards</h3>
 <p>Ask for the specific thing rather than the story:</p>
-<pre>deja wip                    # what the last session here was doing: task, files, last command
+<pre>deja handoff                # what the last session here was doing: task, files, last command
 deja how "go test"          # the invocation this project actually uses, with its flags
 deja fix "pq: too many connections"   # what was run after this error, where it stayed fixed
 deja blame internal/index/ingest.go   # which sessions discussed this file, and what they decided</pre>
@@ -303,11 +303,11 @@ npx @vshulcz/deja-vu</pre>
 
 <h2>Common questions</h2>
 <h3>Why index transcripts instead of running rg over JSONL?</h3>
-<p>Raw logs mix prompts, nested JSON tool payloads, file dumps and ANSI escapes across different schemas per agent. On the seeded multi-session corpus (<code>deja bench context</code>), deja matches naive grep's verbatim fact coverage in roughly <b>250× fewer tokens</b> (and about 70× fewer than replaying matched sessions in full), parses structured fields like command exit status and edited lines across <a href="harnesses.html">55 coding agents</a>, and captures the pre-compaction packet before the window resets. See <a href="benchmarks.html">benchmarks</a>.</p>
+<p>Raw logs mix prompts, nested JSON tool payloads, file dumps and ANSI escapes across different schemas per agent. On the seeded multi-session corpus (<code>go run ./scripts/bench context</code>), deja matches naive grep's verbatim fact coverage in roughly <b>250× fewer tokens</b> (and about 70× fewer than replaying matched sessions in full), parses structured fields like command exit status and edited lines across <a href="harnesses.html">55 coding agents</a>, and captures the pre-compaction packet before the window resets. See <a href="benchmarks.html">benchmarks</a>.</p>
 <h3>Where does lexical search lose?</h3>
 <p>Pure BM25 misses keyword-free paraphrases. On LongMemEval-S (470 cleaned questions, no LLM or embeddings), deja scores <b>88.9% hit@1</b> overall (97.4% hit@5), while the preference slice drops to <b>43.3% hit@1</b> (100% hit@20) — exact runs and failure modes are on <a href="benchmarks.html">benchmarks</a> and <a href="day-zero.html">day zero</a>. If you run a local embedding endpoint such as Ollama or LM Studio, <code>deja embed</code> adds an optional vector sidecar for hybrid recall; without one, search stays strictly offline.</p>
 <h3>What about secrets in raw transcripts?</h3>
-<p>Indexing and search stay local with no network path unless you enable embeddings. API keys, bearer tokens, private-key blocks and credential URLs are redacted at index time before anything is written to the index or pre-compaction packet. You can scan raw on-disk transcripts without building an index with <code>deja audit --secrets</code>, or inspect and scrub findings via <code>deja secrets</code> — details in <a href="privacy.html">privacy</a> and <a href="credentials-in-transcripts.html">credentials in transcripts</a>.</p>
+<p>Indexing and search stay local with no network path unless you enable embeddings. API keys, bearer tokens, private-key blocks and credential URLs are redacted at index time before anything is written to the index or pre-compaction packet. You can scan raw on-disk transcripts with <code>deja doctor --secrets</code>, or inspect and scrub findings via <code>deja secrets</code> — details in <a href="privacy.html">privacy</a> and <a href="credentials-in-transcripts.html">credentials in transcripts</a>.</p>
 
 <h2>What this does not fix</h2>
 <p>Compaction is not a defect to be switched off. The window is finite, summarising is the right response, and a memory layer does not change that — it stops the summary from being the only copy. If the harness never wrote the session to disk, none of this applies, and the answer really is gone.</p>

@@ -9,7 +9,6 @@ import (
 	"github.com/vshulcz/deja-vu/internal/policy"
 	"github.com/vshulcz/deja-vu/internal/prompt"
 	"github.com/vshulcz/deja-vu/internal/search"
-	"github.com/vshulcz/deja-vu/internal/sources"
 	"github.com/vshulcz/deja-vu/internal/usage"
 	"os"
 	"path/filepath"
@@ -671,16 +670,6 @@ func TestSourceHintsOptOutAndLauncherEnv(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte("package auth\n\nfunc VerifyTokenSignature() {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := sources.AddRepoEntries(repo, []sources.RepoEntry{{
-		ID:    "jwt-guard",
-		Kind:  "gotcha",
-		Text:  "Never cache raw JWT strings",
-		Files: []string{"token.go"},
-		From:  "deja 2026-11-08",
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	dir := seedHookLockAndSourceHistory(t, repo, false)
 	var scans atomic.Int64
@@ -724,13 +713,6 @@ func TestSourceHintsOptOutAndLauncherEnv(t *testing.T) {
 		}
 		if !strings.Contains(promptOut.String(), "transaction mode") {
 			t.Fatalf("%s: session-history hook prompt suppressed:\n%s", mode, promptOut.String())
-		}
-
-		inGuarded := toolHookInput{HookEventName: "PreToolUse", ToolName: "Read", CWD: repo}
-		inGuarded.ToolInput.FilePath = tokenFile
-		guard := fileReadGuardLine(dir, repo, inGuarded)
-		if !strings.Contains(guard, "in .deja/memory.jsonl:") || !strings.Contains(guard, "Never cache raw JWT strings") {
-			t.Fatalf("%s: .deja/memory.jsonl guardrail missing: %q", mode, guard)
 		}
 
 		if got := scans.Load(); got != 0 {
@@ -1429,9 +1411,6 @@ func TestTurn0StructuredPromptDiagnosticGuardrailAndDedup(t *testing.T) {
 	if !mentionsDistinctiveSymbolForReversal([]string{"AcquireQuorumEpoch"}, "reverted AcquireQuorumEpoch lock") || mentionsDistinctiveSymbolForReversal([]string{"short"}, "reverted short") {
 		t.Errorf("unexpected mentionsDistinctiveSymbolForReversal behavior")
 	}
-	if !repoEntryMentionsFile(proj, filepath.Join(proj, "quorum_fencing.go"), "always check quorum_fencing invariants") || repoEntryMentionsFile(proj, filepath.Join(proj, "io.go"), "unrelated note") {
-		t.Errorf("unexpected repoEntryMentionsFile behavior")
-	}
 	if !isGenericDirPart("internal") || isGenericDirPart("quorum") {
 		t.Errorf("unexpected isGenericDirPart behavior")
 	}
@@ -1482,16 +1461,12 @@ func TestTurn0StemStopwordMemoryAndSingleSessionConsensus(t *testing.T) {
 		t.Errorf("generic stopwords unexpectedly localized batch_after_hook.go: %q", stopOut)
 	}
 
-	// 2. Cold repo without an index still resolves 3-letter package/stem tokens ("mcp"), ASCII inflections ("localizing"), and .deja/memory.jsonl.
+	// 2. Cold repo without an index still resolves 3-letter package/stem tokens ("mcp") and ASCII inflections ("localizing").
 	if mcpOut, _ := promptTaskTargetsLine(idxDir, proj, "fix broken mcp dispatch router", nil, nil); !strings.Contains(mcpOut, "mcp_router.go") {
 		t.Errorf("expected 3-letter token to localize mcp_router.go, got %q", mcpOut)
 	}
 	if inflectOut, _ := promptTaskTargetsLine(idxDir, proj, "fix localizing target cache bug", nil, nil); !strings.Contains(inflectOut, "localize_cache.go") {
 		t.Errorf("expected ASCII inflection to localize localize_cache.go, got %q", inflectOut)
-	}
-	memBoost := repoMemoryTargetBoost(proj, "settlement rollback failure during reconciliation window", selfProjectWordSet(proj))
-	if memBoost["batch_after_hook.go"] <= 0 {
-		t.Errorf("expected .deja/memory.jsonl boost for batch_after_hook.go, got %v", memBoost)
 	}
 
 	// 3. Single strong session fallback in rankedTouchedConsensusLine works when contributingSessions == 1,
@@ -1666,50 +1641,6 @@ func TestSelectLowDFTouchedTargets(t *testing.T) {
 	want := []string{"leaf_alpha.go", "leaf_beta.go"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("expected mixed hub+leaf session to isolate %v, got %v", want, got)
-	}
-}
-
-func TestEvalPromptTurn0ReadOnlyOmitsLeadAndStaysConcise(t *testing.T) {
-	tmp := hermeticEnv(t)
-	idxDir := filepath.Join(tmp, "index.db")
-	t.Setenv("DEJA_INDEX_DIR", idxDir)
-	claudeRoot := os.Getenv("DEJA_CLAUDE_ROOT")
-
-	proj := filepath.Join(tmp, "work", "payments")
-	if err := os.MkdirAll(filepath.Join(proj, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(proj, "go.mod"), []byte("module example.com/payments\n\ngo 1.24\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	relayFile := filepath.Join(proj, "settlement_relay.go")
-	if err := os.WriteFile(relayFile, []byte("package payments\n\nfunc DispatchSettlementBatch() error { return nil }\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	writeClaudeFixture(t, filepath.Join(claudeRoot, "payments", "s1.jsonl"), "s1", []string{
-		fmt.Sprintf(`{"type":"user","sessionId":"s1","cwd":%q,"timestamp":"2026-03-01T10:00:00Z","message":{"role":"user","content":"investigate backoff scheduling jitter"}}`, proj),
-		fmt.Sprintf(`{"type":"assistant","sessionId":"s1","cwd":%q,"timestamp":"2026-03-01T10:01:00Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":%q,"old_string":"nil","new_string":"nil"}}]}}`, proj, relayFile),
-		fmt.Sprintf(`{"type":"assistant","sessionId":"s1","cwd":%q,"timestamp":"2026-03-01T10:02:00Z","message":{"role":"assistant","content":"Settled on epoch fencing tokens in settlement_relay.go so workers abort stale dispatches."}}`, proj),
-	})
-	writeClaudeFixture(t, filepath.Join(claudeRoot, "payments", "s2.jsonl"), "s2", []string{
-		fmt.Sprintf(`{"type":"user","sessionId":"s2","cwd":%q,"timestamp":"2026-03-02T10:00:00Z","message":{"role":"user","content":"check coordinator standby lease"}}`, proj),
-		fmt.Sprintf(`{"type":"assistant","sessionId":"s2","cwd":%q,"timestamp":"2026-03-02T10:01:00Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"e2","name":"Edit","input":{"file_path":%q,"old_string":"nil","new_string":"nil"}}]}}`, proj, relayFile),
-		fmt.Sprintf(`{"type":"assistant","sessionId":"s2","cwd":%q,"timestamp":"2026-03-02T10:02:00Z","message":{"role":"assistant","content":"Confirmed epoch fencing validates settlement_relay dispatches."}}`, proj),
-	})
-
-	if _, err := captureRun(t, "index"); err != nil {
-		t.Fatal(err)
-	}
-	out := evalPromptTurn0ReadOnly(idxDir, proj, "settlement relay epoch fencing", []string{"payments"}, nil)
-	if out == "" {
-		t.Fatalf("expected non-empty Turn-0 read-only recall output")
-	}
-	if strings.Contains(out, promptHookLead) {
-		t.Fatalf("expected evalPromptTurn0ReadOnly to omit promptHookLead preamble, got %q", out)
-	}
-	if len(out) > 900 {
-		t.Fatalf("expected steady-state Turn-0 output <= 900 bytes, got %d: %q", len(out), out)
 	}
 }
 

@@ -205,10 +205,10 @@ func appendPrepared(dir, harness, scope string, old Manifest, files, changed map
 				if strings.TrimSpace(text) == "" {
 					continue
 				}
-				if seenMsgs.dup(key, msg.Role, msg.Time, text) {
+				if seenMsgs.dup(key, msg.Role, msg.Time, text, msg.Branch) {
 					continue
 				}
-				off, writeErr := rw.write(Record{Key: key, SourcePath: s.Path, Role: msg.Role, Text: text, Time: msg.Time})
+				off, writeErr := rw.write(Record{Key: key, SourcePath: s.Path, Role: msg.Role, Text: text, Time: msg.Time, Branch: msg.Branch})
 				if writeErr != nil {
 					return filesTouched, messages, 0, writeErr
 				}
@@ -277,6 +277,7 @@ func refreshAppendedSidecars(dir string, m Manifest, appended []model.Session, r
 		return
 	}
 	whole, rewhole := wholeSessionsForFixes(dir, m, appended)
+	CaptureTeamAutopilot(dir, mergeTailAndWholeForAutopilot(appended, whole))
 	mergeFixes(dir, dir, nil, whole, rewhole)
 	grew := map[string]bool{}
 	for _, s := range appended {
@@ -374,7 +375,7 @@ func cursorOwnerMessages(dir string, tbl *recordTables, key string, inMemory map
 	}
 	msgs := make([]model.Message, 0, len(recs))
 	for _, r := range recs {
-		msgs = append(msgs, model.Message{Role: r.Role, Text: carriedText("cursor", r.Role, r.Text), Time: r.Time})
+		msgs = append(msgs, model.Message{Role: r.Role, Text: carriedText("cursor", r.Role, r.Text), Time: r.Time, Branch: r.Branch})
 	}
 	return msgs
 }
@@ -534,6 +535,9 @@ func extendOwnedRow(meta *SessionMeta, s model.Session, p string, known, fresh b
 	// read from the watermark does not carry it again.
 	if s.RemoteID != "" {
 		meta.RemoteID = s.RemoteID
+	}
+	if s.Remote != "" {
+		meta.Remote = s.Remote
 	}
 }
 
@@ -743,6 +747,22 @@ func indexedText(text string) (string, redact.Counts, bool) {
 	return utf8cut.Bytes(redacted, maxIndexedText), counts, true
 }
 
+const maxIndexedBranch = 256
+
+// indexedBranch is a message's branch as the index stores it: NFC-canonicalised,
+// redacted, trimmed, then cut to maxIndexedBranch on a rune boundary.
+func indexedBranch(branch string) (string, redact.Counts) {
+	if branch == "" {
+		return "", nil
+	}
+	redacted, counts := redact.Text(nfcfold.Compose(branch))
+	redacted = strings.TrimSpace(redacted)
+	if len(redacted) > maxIndexedBranch {
+		redacted = strings.TrimSpace(utf8cut.Bytes(redacted, maxIndexedBranch))
+	}
+	return redacted, counts
+}
+
 // preRedactSessions redacts every message concurrently before the write
 // loop. Redaction is regex-heavy and was the serial bottleneck of a cold
 // build; the write loop stays sequential (append-only log), but by the time
@@ -768,6 +788,18 @@ func preRedactSessions(m *Manifest, ss []model.Session) {
 						mu.Unlock()
 					}
 					s.Messages[mi].Text = redacted
+					if s.Messages[mi].Branch != "" {
+						rb, branchCounts := indexedBranch(s.Messages[mi].Branch)
+						s.Messages[mi].Branch = rb
+						if len(branchCounts) > 0 {
+							if counts == nil {
+								counts = redact.Counts{}
+							}
+							for rule, c := range branchCounts {
+								counts.Add(rule, c)
+							}
+						}
+					}
 					if n := counts.Total(); n > 0 && m != nil {
 						mu.Lock()
 						m.Redacted += n

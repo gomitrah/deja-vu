@@ -14,8 +14,7 @@
       "name": "codex",
       "state": "missing",
       "paths": [
-        "<tmp>/codex",
-        "<tmp>/xcode-codex"
+        "<tmp>/codex"
       ],
       "files": 0,
       "indexed_sessions": 0
@@ -568,6 +567,11 @@
       "path": "<tmp>/home/.codebuddy/.mcp.json"
     },
     {
+      "name": "qoder",
+      "state": "config-missing",
+      "path": "<tmp>/home/.qoder/settings.json"
+    },
+    {
       "name": "workbuddy",
       "state": "config-missing",
       "path": "<tmp>/home/.workbuddy/mcp.json"
@@ -983,6 +987,11 @@
       "name": "freehand",
       "state": "missing",
       "path": "<tmp>/home/.freehand/config.json"
+    },
+    {
+      "name": "qoder",
+      "state": "missing",
+      "path": "<tmp>/home/.qoder/settings.json"
     },
     {
       "name": "reasonix",

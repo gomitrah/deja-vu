@@ -132,7 +132,7 @@ func sessionReceivedStartDigest(dir, sessionID string) bool {
 }
 
 func loadBranchContinuityCandidates(dir, cwd string) []model.Session {
-	candidates := digest.ProjectNameCandidates(cwd)
+	candidates := hookProjectCandidates(dir, cwd)
 	if dir == "" || len(candidates) == 0 {
 		return nil
 	}
@@ -608,7 +608,7 @@ func emitBranchContinuationHandoff(dir string, input promptHookInput, asked, cwd
 }
 
 func hookGateFor(cwd string) string {
-	g := hookGate() + repoMemoryStamp(cwd)
+	g := hookGate()
 	if b := currentFeatureBranch(cwd); b != "" {
 		g += "|branch=" + b
 	}

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/vshulcz/deja-vu/internal/model"
+	"github.com/vshulcz/deja-vu/internal/sources/ingestio"
 )
 
 var (
@@ -130,7 +131,8 @@ func IsAntigravitySidecar(root, p string) bool {
 			return true
 		}
 		switch filepath.Base(p) {
-		case "settings.json", "history.jsonl", "import_manifest.json":
+		case "settings.json", "history.jsonl", "import_manifest.json",
+			"conversation_summaries.db", "conversation_summaries.db-wal", "conversation_summaries.db-shm":
 			return true
 		}
 		return false
@@ -339,7 +341,7 @@ func parseAntigravityWithOffset(path string, offset int64, scan func(func(map[st
 	if id == "" || id == "." || id == string(filepath.Separator) {
 		return nil, nil
 	}
-	s := model.Session{Harness: "antigravity", ID: id, Project: antigravityProject(id), Path: path}
+	s := model.Session{Harness: "antigravity", ID: id, Project: antigravityProject(id), Path: path, Title: antigravityTitle(id)}
 	parent, agent, subWorkspace := antigravitySubagentInfo(path)
 	if parent != "" {
 		s.Kind = "subagent"
@@ -1178,7 +1180,7 @@ func antigravityToolCalls(v any, t time.Time) ([]model.Message, string) {
 			if p == "" {
 				p = antigravityArg(args, "Path")
 			}
-			p = decodeURIPath(strings.TrimPrefix(p, "file://"))
+			p = antigravityArgPath(p)
 			if p != "" && IndexToolPaths() {
 				out = append(out, model.Message{Role: RoleFiles, Text: p, Time: t})
 			}
@@ -1210,7 +1212,7 @@ func antigravityToolCalls(v any, t time.Time) ([]model.Message, string) {
 			if list, ok := args["paths"].([]any); ok {
 				for _, item := range list {
 					if s, ok := item.(string); ok {
-						if p := decodeURIPath(strings.TrimPrefix(s, "file://")); p != "" {
+						if p := antigravityArgPath(s); p != "" {
 							out = append(out, model.Message{Role: RoleFiles, Text: p, Time: t})
 						}
 					}
@@ -1481,7 +1483,7 @@ func AntigravityEditCalls(toolCalls any) []EditCall {
 			}
 		}
 		for _, rawP := range paths {
-			cleanP := decodeURIPath(strings.TrimPrefix(strings.TrimSpace(rawP), "file://"))
+			cleanP := antigravityArgPath(strings.TrimSpace(rawP))
 			if cleanP == "" || IsAgentScratchPath(filepath.ToSlash(cleanP)) {
 				continue
 			}
@@ -1621,11 +1623,11 @@ func antigravityPath(text string) string {
 			continue
 		}
 		v = strings.Trim(v, "`")
-		if i := strings.Index(v, " "); i > 0 && strings.HasPrefix(v, "file://") {
+		if i := strings.Index(v, " "); i > 0 && len(v) >= len("file://") && strings.EqualFold(v[:len("file://")], "file://") {
 			v = v[:i]
 		}
-		if p, ok := strings.CutPrefix(v, "file://"); ok {
-			return decodeURIPath(strings.Trim(p, "`"))
+		if p, ok := ingestio.DecodeFileURI(strings.Trim(v, "`")); ok {
+			return p
 		}
 	}
 	return ""
@@ -1758,6 +1760,59 @@ func antigravityProject(id string) string {
 		return fallback
 	}
 	return "-"
+}
+
+type antigravityTitleEntry struct {
+	stamp string
+	byID  map[string]string
+}
+
+var (
+	antigravityTitleMu    sync.Mutex
+	antigravityTitleCache = map[string]antigravityTitleEntry{} // database -> names by conversation
+)
+
+// antigravityTitle is the name Antigravity gave a conversation, or "" when no
+// root's conversation_summaries.db has one (#6800).
+func antigravityTitle(id string) string {
+	for _, root := range AntigravityRoots() {
+		if title := antigravityTitles(filepath.Join(root, "conversation_summaries.db"))[id]; title != "" {
+			return title
+		}
+	}
+	return ""
+}
+
+// antigravityTitles reads every name in db once per state of the file: the
+// transcripts are parsed in parallel, and a query each would start a sqlite3
+// for every one. A database that cannot be read names nothing until it changes.
+func antigravityTitles(db string) map[string]string {
+	stamp, ok := sqliteFileStamp(db)
+	if !ok {
+		return nil
+	}
+	antigravityTitleMu.Lock()
+	defer antigravityTitleMu.Unlock()
+	if e, ok := antigravityTitleCache[db]; ok && e.stamp == stamp {
+		return e.byID
+	}
+	var byID map[string]string
+	// A shorter wait than the 5 s a store gets: the first prompt still names
+	// the session when Antigravity holds a lock.
+	out, err := sqliteOutput(db, ".timeout 250", `select json_object('id',conversation_id,'title',title) `+
+		`from conversation_summaries where title is not null and title <> ''`)
+	if err == nil {
+		rows, _ := sqliteObjects[struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		}](out)
+		byID = make(map[string]string, len(rows))
+		for _, r := range rows {
+			byID[r.ID] = strings.TrimSpace(r.Title)
+		}
+	}
+	antigravityTitleCache[db] = antigravityTitleEntry{stamp: stamp, byID: byID}
+	return byID
 }
 
 // isAbsolutePath accepts both conventions, not the host's. A synced store

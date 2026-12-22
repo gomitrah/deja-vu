@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vshulcz/deja-vu/internal/digest"
 	"github.com/vshulcz/deja-vu/internal/model"
 )
 
@@ -369,6 +370,43 @@ func TestExperienceSidecarCachingPrivacyPolicyAndNoFormatBump(t *testing.T) {
 	}
 	if !gotChokidar {
 		t.Fatalf("updated index did not surface newly added chokidar item: %+v", updated)
+	}
+}
+
+func TestMatchExperiencePhrase(t *testing.T) {
+	for _, tc := range []struct {
+		sub, text string
+		misses    []string
+	}{
+		{"codex cua", "Codex CUA", []string{"Codex", "CUA", "CUA Codex"}},
+		{"codex cua", "使用 CODEX  cua。", []string{"使用CODEX CUA", "MyCodex CUA", "Codex CUAx"}},
+		{"codex cua", "Codex\tCUA!", []string{"Codex, CUA", "Codex . CUA", "Codex --CUA", "Codex CUA-extra"}},
+		{"codex cua", "Codex CUA.", []string{"Codex CUA-x", "codex cua.x", "x.Codex CUA", "Codex CUAx"}},
+		{"codex cua", "Codex CUA:", []string{"Codex CUA:x", "x:Codex CUA"}},
+		{"codex cua", "Codex CUA...", []string{"Codex CUA/x", "x/Codex CUA"}},
+		{"codex cua", "(Codex CUA)", []string{"Codex CUA@x", "x@Codex CUA", "x-Codex CUA"}},
+		{"codex cua", "Codex CUAx then Codex CUA", []string{"Codex other CUA", "Codex --flag CUA", "Codex.CUA"}},
+		{"tpcard + pageshell", "TPCard + PageShell", []string{"TPCard PageShell", "TPCard + PageShellX"}},
+		{"popover + command", "(Popover  + Command)", []string{"Popover, Command", "MyPopover + Command"}},
+		{"git commit --amend", "git commit --amend", []string{"git commit --fixup", "git commit --amend-all"}},
+		{"naïve bayes", "NAÏVE Bayes", []string{"Naive Bayes", "Naïve BayesX"}},
+		{"go go", "Go Go", []string{"Go", "Go now Go"}},
+		{"visual studio code", "Visual Studio Code", []string{"Visual Code", "Studio Visual Code"}},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			items := []ExperienceItem{{Subject: tc.sub}}
+			for _, text := range append(tc.misses, tc.text) {
+				for _, q := range []ExperienceQuery{{Text: text}, {AddedText: text}} {
+					if got := len(MatchExperience(items, q)) > 0; got != (text == tc.text) {
+						t.Errorf("%q in Text=%q AddedText=%q: matched=%t", tc.sub, q.Text, q.AddedText, got)
+					}
+				}
+			}
+			first, rest, _ := strings.Cut(tc.sub, " ")
+			if len(MatchExperience(items, ExperienceQuery{Text: first, AddedText: rest})) != 0 {
+				t.Error("matched across fields")
+			}
+		})
 	}
 }
 
@@ -2928,5 +2966,108 @@ func TestIsPivotCandidateTokenKeepsTechIdentifiers(t *testing.T) {
 		if reMeasurementToken.MatchString(tok) {
 			t.Errorf("reMeasurementToken matched %q", tok)
 		}
+	}
+}
+
+// ProjectExperienceBounded is called by hooks with digest.ProjectNameCandidates(cwd),
+// which includes the checkout's bare basename ("api"). Matching by basename leaked
+// experience mined from an unrelated project sharing that basename ("acme/api") into
+// a session under "work/api" — the same bare-basename leak #2333 closed on the
+// session list.
+func TestProjectExperienceBoundedDoesNotLeakSameBasenameProject(t *testing.T) {
+	base := t.TempDir()
+	setHome(t, filepath.Join(base, "home"))
+
+	acmeAPI := filepath.Join(base, "acme", "api")
+	workAPI := filepath.Join(base, "work", "api")
+	workAPIStore := filepath.Join(workAPI, "internal", "store")
+	for _, dir := range []string{
+		filepath.Join(acmeAPI, ".git"),
+		filepath.Join(workAPI, ".git"),
+		workAPIStore,
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	idxDir := filepath.Join(base, "index.db")
+	t0 := time.Date(2026, 10, 8, 9, 0, 0, 0, time.UTC)
+
+	workSession := model.Session{
+		Harness: "claude",
+		ID:      "exp-work-api-001",
+		Project: "work/api",
+		Path:    filepath.Join(workAPI, "exp-work-api-001.jsonl"),
+		Started: t0,
+		Updated: t0.Add(10 * time.Minute),
+		Messages: []model.Message{
+			{Role: "user", Text: "explain work_ledger_ring in internal/store", Time: t0},
+			{Role: "assistant", Text: "`work_ledger_ring` is the append-only journal buffer for work API retries.", Time: t0.Add(2 * time.Minute)},
+		},
+	}
+	acmeSession := model.Session{
+		Harness: "claude",
+		ID:      "exp-acme-api-001",
+		Project: "acme/api",
+		Path:    filepath.Join(acmeAPI, "exp-acme-api-001.jsonl"),
+		Started: t0.Add(time.Hour),
+		Updated: t0.Add(70 * time.Minute),
+		Messages: []model.Message{
+			{Role: "user", Text: "explain acme_quota_gate in the billing gateway", Time: t0.Add(time.Hour)},
+			{Role: "assistant", Text: "`acme_quota_gate` is the per-tenant rate limiter for Acme invoice webhooks.", Time: t0.Add(62 * time.Minute)},
+		},
+	}
+	writeTestStore(t, idxDir, workSession, acmeSession)
+
+	cases := []struct {
+		name        string
+		projects    []string
+		wantPresent []string
+		wantAbsent  []string
+	}{
+		{
+			name:        "work/api",
+			projects:    digest.ProjectNameCandidates(workAPI),
+			wantPresent: []string{"work_ledger_ring"},
+			wantAbsent:  []string{"acme_quota_gate"},
+		},
+		{
+			name:        "acme/api",
+			projects:    digest.ProjectNameCandidates(acmeAPI),
+			wantPresent: []string{"acme_quota_gate"},
+			wantAbsent:  []string{"work_ledger_ring"},
+		},
+		{
+			name:        "work/api subdirectory",
+			projects:    digest.ProjectNameCandidates(workAPIStore),
+			wantPresent: []string{"work_ledger_ring"},
+			wantAbsent:  []string{"acme_quota_gate"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			items, _, err := ProjectExperienceBounded(idxDir, tc.projects, false, 0)
+			if err != nil {
+				t.Fatalf("ProjectExperienceBounded(%v): %v", tc.projects, err)
+			}
+			bySubject := make(map[string]ExperienceItem, len(items))
+			for _, it := range items {
+				if it.Kind == ExperienceConcept {
+					bySubject[it.Subject] = it
+				}
+			}
+			for _, want := range tc.wantPresent {
+				if _, ok := bySubject[want]; !ok {
+					t.Errorf("ProjectExperienceBounded(%v) missing expected concept %q; got %+v", tc.projects, want, items)
+				}
+			}
+			for _, forbid := range tc.wantAbsent {
+				if it, ok := bySubject[forbid]; ok {
+					t.Errorf("ProjectExperienceBounded(%v) leaked foreign concept %q from project %q (#2333): %+v", tc.projects, forbid, it.Project, it)
+				}
+			}
+		})
 	}
 }

@@ -512,7 +512,7 @@ func TestHowCountsOnlyWhatTheQuestionAsked(t *testing.T) {
 	}
 
 	// Asked about something the hidden session never ran.
-	_, hidden, _, err := howEntries(dir, []string{"terraform"}, nil, policy.ActivationSearch)
+	_, hidden, _, _, err := howEntriesWithFallback(dir, []string{"terraform"}, nil, false, policy.ActivationSearch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,7 +522,7 @@ func TestHowCountsOnlyWhatTheQuestionAsked(t *testing.T) {
 
 	// Asked about what it did run, the count has to survive — a scoped number
 	// that is always zero would pass the check above and hide a real leak.
-	_, hidden, _, err = howEntries(dir, []string{"vet"}, nil, policy.ActivationSearch)
+	_, hidden, _, _, err = howEntriesWithFallback(dir, []string{"vet"}, nil, false, policy.ActivationSearch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +537,7 @@ func TestHowCountsOnlyWhatTheQuestionAsked(t *testing.T) {
 
 func TestHowJSONIsAVersionedEnvelope(t *testing.T) {
 	root := frictionEnv(t)
-	writeFrictionCorpus(t, root, index.FrictionMinSessions)
+	writeFrictionCorpus(t, root)
 	var buf bytes.Buffer
 	if err := runHow(index.DefaultDir(), []string{"--json", "go"}, &buf); err != nil {
 		t.Fatalf("how --json refused: %v", err)
@@ -559,7 +559,7 @@ func TestHowJSONIsAVersionedEnvelope(t *testing.T) {
 // a script can branch on neither.
 func TestHowJSONKeepsItsShapeWhenNothingMatches(t *testing.T) {
 	root := frictionEnv(t)
-	writeFrictionCorpus(t, root, index.FrictionMinSessions)
+	writeFrictionCorpus(t, root)
 	_ = root
 	var buf bytes.Buffer
 	if err := runHow(index.DefaultDir(), []string{"--json", "nothing-matches-this-xyzzy"}, &buf); err != nil {
@@ -579,7 +579,7 @@ func TestHowJSONKeepsItsShapeWhenNothingMatches(t *testing.T) {
 // from thirteen.
 func TestHowJSONReportsWhatTheLimitHid(t *testing.T) {
 	root := frictionEnv(t)
-	writeFrictionCorpus(t, root, index.FrictionMinSessions)
+	writeFrictionCorpus(t, root)
 	_ = root
 	var buf bytes.Buffer
 	if err := runHow(index.DefaultDir(), []string{"--json", "--limit", "1", "go"}, &buf); err != nil {
@@ -604,7 +604,7 @@ func TestHowJSONReportsWhatTheLimitHid(t *testing.T) {
 // become the term — the shape `fix` was refused over.
 func TestHowJSONIsNotSearchedFor(t *testing.T) {
 	root := frictionEnv(t)
-	writeFrictionCorpus(t, root, index.FrictionMinSessions)
+	writeFrictionCorpus(t, root)
 	_ = root
 	var buf bytes.Buffer
 	if err := runHow(index.DefaultDir(), []string{"--json"}, &buf); err == nil {
@@ -616,7 +616,7 @@ func TestHowJSONIsNotSearchedFor(t *testing.T) {
 // unknown-flag guard closed.
 func TestHowStillRefusesAnUnknownFlag(t *testing.T) {
 	root := frictionEnv(t)
-	writeFrictionCorpus(t, root, index.FrictionMinSessions)
+	writeFrictionCorpus(t, root)
 	_ = root
 	var buf bytes.Buffer
 	if err := runHow(index.DefaultDir(), []string{"--jsonn", "go"}, &buf); err == nil {
@@ -928,7 +928,7 @@ func TestHowHonoursTheChannelsOwnPolicy(t *testing.T) {
 	if err := index.Ensure(dir, "", false, nil); err != nil {
 		t.Fatal(err)
 	}
-	entries, _, _, err := howEntries(dir, []string{"zonkomatic"}, nil, policy.ActivationSearch)
+	entries, _, _, _, err := howEntriesWithFallback(dir, []string{"zonkomatic"}, nil, false, policy.ActivationSearch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -995,7 +995,7 @@ func TestHowAnswersFromTheProjectItWasAskedIn(t *testing.T) {
 	}
 	// Asked in alpha: alpha's command, though beta ran three times as many
 	// sessions.
-	entries, _, _, err := howEntries(dir, []string{"test"}, howScope("/work/alpha", "", false), policy.ActivationSearch)
+	entries, _, _, _, err := howEntriesWithFallback(dir, []string{"test"}, howScope("/work/alpha", "", false), false, policy.ActivationSearch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1013,7 +1013,7 @@ func TestHowAnswersFromTheProjectItWasAskedIn(t *testing.T) {
 
 	// The machine still answers when asked for it, and there the busier
 	// project wins as before.
-	wide, _, _, err := howEntries(dir, []string{"test"}, howScope("/work/alpha", "", true), policy.ActivationSearch)
+	wide, _, _, _, err := howEntriesWithFallback(dir, []string{"test"}, howScope("/work/alpha", "", true), false, policy.ActivationSearch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1083,16 +1083,6 @@ func TestTheScopeLineNamesAHyphenatedProjectLikeTheRows(t *testing.T) {
 
 	if got := howScopeName(howScope(cwd, "", false)); got != "proj/my-app" {
 		t.Errorf("scope name = %q, want proj/my-app", got)
-	}
-	out, err := captureRun(t, "files", "release")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "notes.txt") {
-		t.Fatalf("the fixture no longer answers, so this pins nothing:\n%s", out)
-	}
-	if !strings.Contains(out, "in proj/my-app only") {
-		t.Errorf("the footer does not name the project the rows do:\n%s", out)
 	}
 }
 

@@ -21,12 +21,12 @@ func extractTargetQueryWords(cwd, asked string) map[string]bool {
 	projSelf := selfProjectWordSet(cwd)
 	qWords := map[string]bool{}
 	addWord := func(w string) {
-		if len(w) < 4 || localizeStopWords[w] || workflowMetaWords[w] || projSelf[w] || isAllDigitsWord(w) || isHexHashLike(w) {
+		if len(w) < 4 || localizeStopWords[w] || workflowMetaWords[w] || projSelf[w] || search.IsAllDigitsWord(w) || search.IsHexHashLike(w) {
 			return
 		}
 		qWords[w] = true
 		for _, sub := range splitIdentifierWords(w) {
-			if len(sub) >= 4 && !localizeStopWords[sub] && !workflowMetaWords[sub] && !projSelf[sub] && !isAllDigitsWord(sub) && !isHexHashLike(sub) {
+			if len(sub) >= 4 && !localizeStopWords[sub] && !workflowMetaWords[sub] && !projSelf[sub] && !search.IsAllDigitsWord(sub) && !search.IsHexHashLike(sub) {
 				qWords[sub] = true
 			}
 		}
@@ -79,7 +79,7 @@ func projectFileSessionDFWithOrienter(dir, cwd string, skip map[string]bool, ori
 		return nil
 	}
 	pol := policy.Load()
-	projNames := cachedProjectNameCandidates(cwd)
+	projNames := hookProjectCandidates(dir, cwd)
 	projKey := strings.Join(projNames, "\x00")
 	cacheKey := dir + "\x00" + cwd
 	var rows []cachedSessionRelFiles
@@ -113,12 +113,12 @@ func projectFileSessionDFWithOrienter(dir, cwd string, skip map[string]bool, ori
 				rows = append(rows, cachedSessionRelFiles{id: m.ID, project: m.Project, rels: rels})
 			}
 		}
-		fileSessionDFCache.Store(cacheKey, fileSessionDFCacheEntry{
+		storeBoundedSyncMap(&fileSessionDFCache, cacheKey, fileSessionDFCacheEntry{
 			at:        time.Now(),
 			metaCount: len(metas),
 			projKey:   projKey,
 			rows:      rows,
-		})
+		}, maxFileSessionDFEntries)
 	}
 	fileSessionDF := map[string]int{}
 	for _, row := range rows {
@@ -183,7 +183,7 @@ func projectHubFileCap(dir, cwd string, skip map[string]bool) int {
 		return 6
 	}
 	pol := policy.Load()
-	projNames := cachedProjectNameCandidates(cwd)
+	projNames := hookProjectCandidates(dir, cwd)
 	totalProj := 0
 	for _, m := range metas {
 		if (skip != nil && skip[m.ID]) || !pol.Allows(policy.ActivationAuto, m.Project) {
@@ -285,23 +285,8 @@ func rankTouchedWithSymbolMapAndDF(idx *repoSymbolMap, byRel map[string]repoFile
 	return out, scored[0].score, matchedCount
 }
 
-func resolvePromotedNoteTouchedMeta(dir, noteID string, meta index.SessionMeta, ok bool) (index.SessionMeta, bool) {
-	if ok && len(meta.Touched) > 0 {
-		return meta, true
-	}
-	if noteID != "" {
-		if srcKey, okSrc := model.PromotedNoteSourceKey(noteID); okSrc {
-			if srcMeta, okM := index.MetaForKey(dir, srcKey); okM && len(srcMeta.Touched) > 0 {
-				return srcMeta, true
-			}
-		}
-	}
-	return meta, ok
-}
-
 func sessionMetaForTouched(dir string, s model.Session) (index.SessionMeta, bool) {
-	meta, ok := index.MetaForKey(dir, s.Key())
-	return resolvePromotedNoteTouchedMeta(dir, s.PromotedNoteID(), meta, ok)
+	return index.MetaForKey(dir, s.Key())
 }
 
 func selectLowDFTouchedTargets(ranked []string, fileSessionDF map[string]int, limit int) []string {
@@ -395,7 +380,7 @@ func collectHistoricalMatchedDocs(dir, cwd string, qTerms []string, skip map[str
 		return nil, nil, 0
 	}
 	pol := policy.Load()
-	projNames := cachedProjectNameCandidates(cwd)
+	projNames := hookProjectCandidates(dir, cwd)
 	var projDocs []histMatchedDoc
 	df := map[string]int{}
 	totalProj := 0
@@ -624,7 +609,7 @@ func rankedTouchedConsensusLineForPrompt(dir, cwd, asked string, ranked []model.
 		return "", ""
 	}
 	pol := policy.Load()
-	projNames := cachedProjectNameCandidates(cwd)
+	projNames := hookProjectCandidates(dir, cwd)
 	qWords := extractTargetQueryWords(cwd, asked)
 	if asked != "" && len(qWords) == 0 && !hasNonASCIIHistoricalTerms(cwd, asked) {
 		return "", ""
@@ -759,7 +744,7 @@ func allowTwoTermLeafMatch(qWords map[string]bool, touched []string, fileSession
 }
 
 func singleStrongSessionTouchedLineWithDF(dir, cwd, asked string, ranked []model.Session, matched, strong []int, seen, skip map[string]bool, pol policy.Policy, fileSessionDF map[string]int, hubFileCap int) (string, string) {
-	projNames := cachedProjectNameCandidates(cwd)
+	projNames := hookProjectCandidates(dir, cwd)
 	qWords := extractTargetQueryWords(cwd, asked)
 	if asked != "" && len(qWords) == 0 && !hasNonASCIIHistoricalTerms(cwd, asked) {
 		return "", ""
@@ -917,9 +902,6 @@ func formatLocalizedTargetsLine(dir, cwd, prefix string, targets []string, skip 
 	var co string
 	if len(targets) == 1 {
 		co = fileHookCoChangeLineIn(cwd, primary, inScope)
-		if co == "" {
-			co = coupledCommitGuardForFiles(cwd, []string{primary})
-		}
 	}
 	ran := fileHookRanLineFor(dir, primary, inScope)
 	if ran == "" {
@@ -940,7 +922,7 @@ func scopedFileSessionsForPrompt(dir, cwd, rel string, skip map[string]bool) []i
 		return nil
 	}
 	pol := policy.Load()
-	projects := cachedProjectNameCandidates(cwd)
+	projects := hookProjectCandidates(dir, cwd)
 	var inScope []index.SessionMeta
 	for _, meta := range index.FileSessions(dir, rel) {
 		if skip != nil && skip[meta.ID] {

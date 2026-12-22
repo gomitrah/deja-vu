@@ -280,6 +280,24 @@ func rebuild(dir string, harness string, scope string, files map[string]FileStat
 	return rebuildWithTombstones(dir, harness, scope, files, progress, readTombstonesAt(dir))
 }
 
+func priorSessionRemotes(dir string) map[string]string {
+	m, err := readManifest(dir)
+	if err != nil || len(m.Sessions) == 0 {
+		return nil
+	}
+	var out map[string]string
+	for key, meta := range m.Sessions {
+		if meta.Remote == "" {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string)
+		}
+		out[key] = meta.Remote
+	}
+	return out
+}
+
 func rebuildWithTombstones(dir string, harness string, scope string, files map[string]FileState, progress io.Writer, dead map[string]bool) error {
 	defer readTo(files)()
 	defer sources.PinZstd()()
@@ -299,6 +317,7 @@ func rebuildWithTombstones(dir string, harness string, scope string, files map[s
 	// with a partial build. These packets are not derived index sidecars: they
 	// are durable continuation state and must survive every replacement.
 	compactions := compactionsForRebuild(dir, dead)
+	priorRemotes := priorSessionRemotes(dir)
 	initialBuild := !HasManifest(dir)
 	writtenMessages := 0
 	imported := importedSessions(dir)
@@ -343,6 +362,13 @@ func rebuildWithTombstones(dir string, harness string, scope string, files map[s
 	}
 	ss = filterTombstonedSet(ss, dead)
 	ss = dropShadowedPrompts(ss, nil)
+	if len(priorRemotes) > 0 {
+		for i := range ss {
+			if ss[i].Remote == "" {
+				ss[i].Remote = priorRemotes[ss[i].Key()]
+			}
+		}
+	}
 	keepOrphanFiles(ss, &orphans, files, progress)
 	// Nothing to search until the whole corpus is written, and on a first
 	// install that is the fourteen seconds a user decides in (#505). Publish
@@ -383,7 +409,7 @@ func rebuildWithTombstones(dir string, harness string, scope string, files map[s
 		if _, isKept := orphans.files[s.Path]; isKept {
 			return ""
 		}
-		return keptTurns[seenKey(key, msg.Role, msg.Time, msg.Text)]
+		return keptTurns[seenKey(key, msg.Role, msg.Time, msg.Text, msg.Branch)]
 	}
 	// What each session's row reads off its text, all at once: in the loop it
 	// was one core's work for most of the phase.
@@ -422,6 +448,7 @@ func rebuildWithTombstones(dir string, harness string, scope string, files map[s
 	var expSessions map[string]experienceSessionCache
 	if !m.SearchOnly {
 		failAcc, expSessions = mineRebuildSidecars(tmp, ss, m, keptSource)
+		CaptureTeamAutopilot(dir, ss)
 	}
 	// Counted in messages and reported when a batch has actually been
 	// indexed, not when it was handed to the spiller: reporting per session
@@ -442,7 +469,7 @@ func rebuildWithTombstones(dir string, harness string, scope string, files map[s
 			s := ss[i]
 			key := s.Key()
 			for _, msg := range s.Messages {
-				if seenMsgs.dup(key, msg.Role, msg.Time, msg.Text) {
+				if seenMsgs.dup(key, msg.Role, msg.Time, msg.Text, msg.Branch) {
 					continue
 				}
 				src := s.Path
@@ -457,7 +484,7 @@ func rebuildWithTombstones(dir string, harness string, scope string, files map[s
 				if strings.TrimSpace(text) == "" {
 					continue
 				}
-				off, writeErr := rw.write(Record{Key: key, SourcePath: src, Role: msg.Role, Text: text, Time: msg.Time})
+				off, writeErr := rw.write(Record{Key: key, SourcePath: src, Role: msg.Role, Text: text, Time: msg.Time, Branch: msg.Branch})
 				if writeErr != nil {
 					return writeErr
 				}
@@ -505,6 +532,9 @@ func rebuildWithTombstones(dir string, harness string, scope string, files map[s
 	}
 	if err := swapIndexDir(dir, tmp); err != nil {
 		return err
+	}
+	if tErr := EnsureTeamIndex(dir, true); tErr != nil && !Unwritable(tErr) {
+		return tErr
 	}
 	LastBuild = summary
 	return nil
@@ -775,7 +805,7 @@ func writeSessionsWithSync(tmp, dir string, ss []model.Session, files map[string
 			}
 			recordCopy(m.Sessions, key, prev, s)
 			for _, msg := range s.Messages {
-				if seenMsgs.dup(key, msg.Role, msg.Time, msg.Text) {
+				if seenMsgs.dup(key, msg.Role, msg.Time, msg.Text, msg.Branch) {
 					continue
 				}
 				// Already redacted (and length-capped) by preRedactSessions.
@@ -786,7 +816,7 @@ func writeSessionsWithSync(tmp, dir string, ss []model.Session, files map[string
 				if strings.TrimSpace(text) == "" {
 					continue
 				}
-				off, writeErr := rw.write(Record{Key: key, SourcePath: s.Path, Role: msg.Role, Text: text, Time: msg.Time})
+				off, writeErr := rw.write(Record{Key: key, SourcePath: s.Path, Role: msg.Role, Text: text, Time: msg.Time, Branch: msg.Branch})
 				if writeErr != nil {
 					return writeErr
 				}
@@ -860,6 +890,12 @@ func writeSessionsWithSync(tmp, dir string, ss []model.Session, files map[string
 	}
 	if err := swapIndexDir(dir, tmp); err != nil {
 		return err
+	}
+	if !m.SearchOnly {
+		CaptureTeamAutopilot(dir, ss)
+	}
+	if tErr := EnsureTeamIndex(dir, true); tErr != nil && !Unwritable(tErr) {
+		return tErr
 	}
 	summarizeBuild(initialBuild, len(m.Sessions), writtenMessages, ss)
 	return nil

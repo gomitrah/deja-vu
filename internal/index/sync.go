@@ -7,11 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,6 +32,7 @@ type SyncRecord struct {
 	Role      string    `json:"role"`
 	Text      string    `json:"text"`
 	Time      time.Time `json:"time"`
+	Branch    string    `json:"branch,omitempty"`
 	// Origin is the machine that exported the record. Additive: a batch
 	// written before this field existed decodes with it empty, and the
 	// receiving side then says only that the session came from elsewhere,
@@ -131,27 +132,17 @@ var lastImportSkippedIncomplete int
 // ImportSkippedIncomplete reports that count.
 func ImportSkippedIncomplete() int { return lastImportSkippedIncomplete }
 
-// promotedStatesByNoteID is this machine's promoted-note states keyed by the
-// note's session id, the name a record carries.
-func promotedStatesByNoteID() map[string]sources.Lifecycle {
-	out := map[string]sources.Lifecycle{}
-	for src, lc := range sources.PromotedLifecycles() {
-		out[model.PromotedNoteID(src)] = lc
-		out[model.RepoPromotedNoteID(src)] = lc
-	}
-	return out
-}
-
-// carriedNoteState is the state a record brought in its own fields. Another
-// machine's file, so a state deja does not know is no state and a date that
-// is not a day is dropped rather than shown.
-func carriedNoteState(sr SyncRecord) (state, note, at string, ok bool) {
-	state = string(sr.Lifecycle)
-	if !sources.NoteStates[state] {
+// carriedLifecycleState validates the lifecycle fields a sync record carries.
+// Another machine's file, so an unknown state is ignored and a non-date stamp
+// is dropped rather than stored verbatim.
+func carriedLifecycleState(sr SyncRecord) (state, note, at string, ok bool) {
+	switch string(sr.Lifecycle) {
+	case model.LifecycleAccepted, model.LifecycleRejected, model.LifecycleSuperseded, model.LifecycleStale:
+		state = string(sr.Lifecycle)
+	default:
 		return "", "", "", false
 	}
 	note, _ = redact.Text(strings.TrimSpace(string(sr.LifecycleNote)))
-	// A full stamp is taken too, as its UTC day: a hand-made batch writes one.
 	raw := strings.TrimSpace(string(sr.LifecycleAt))
 	if d, err := time.Parse(lifecycleDay, raw); err == nil {
 		at = d.Format(lifecycleDay)
@@ -159,33 +150,6 @@ func carriedNoteState(sr SyncRecord) (state, note, at string, ok bool) {
 		at = d.UTC().Format(lifecycleDay)
 	}
 	return state, note, at, true
-}
-
-// noteBodyTail is what the loader appends to a promoted note's line: where it
-// came from, the evidence day, and the tags. It is not part of the note.
-var noteBodyTail = regexp.MustCompile(` \(from [^\s()]+, \d{4}-\d{2}-\d{2}\)( #\S+)*$`)
-
-// noteStateFromText reads the state a promoted note's line carries. deja writes
-// them as "[accepted] …" or "[rejected] did not hold", and that prefix is the
-// only copy of the state that crosses a machine boundary (#975).
-func noteStateFromText(text string) (state, note string, ok bool) {
-	if !strings.HasPrefix(text, "[") {
-		return "", "", false
-	}
-	end := strings.IndexByte(text, ']')
-	if end <= 1 {
-		return "", "", false
-	}
-	state = text[1:end]
-	switch state {
-	case "accepted", "rejected", "superseded", "stale":
-	default:
-		return "", "", false
-	}
-	// Without the tail the note reads as it does on the machine that filed
-	// it, where it comes from notes.jsonl (#5053).
-	note = noteBodyTail.ReplaceAllString(strings.TrimSpace(text[end+1:]), "")
-	return state, note, true
 }
 
 // dayBucketKey identifies a note in a day bucket without the bucket id. Empty
@@ -314,7 +278,7 @@ func refreshImportSidecars(dir string, m Manifest, recsByKey map[string][]Record
 		meta := m.Sessions[key]
 		s := model.Session{ID: meta.ID, Harness: meta.Harness, Project: meta.Project}
 		for _, r := range recsByKey[key] {
-			s.Messages = append(s.Messages, model.Message{Role: r.Role, Text: r.Text, Time: r.Time})
+			s.Messages = append(s.Messages, model.Message{Role: r.Role, Text: r.Text, Time: r.Time, Branch: r.Branch})
 		}
 		batch = append(batch, s)
 	}
@@ -332,8 +296,9 @@ type importSnapshot struct {
 	// refused file left its records out of the index and marked as already
 	// imported, so the retry after fixing the file brought nothing and the
 	// records were lost for good (#897).
-	dedupe []string
-	added  int
+	dedupe      []string
+	batchDedupe []string
+	added       int
 }
 
 func restoreMap[V any](live, saved map[string]V) {
@@ -556,7 +521,7 @@ func appendImportedRecords(dir string, m *Manifest, recsByKey map[string][]Recor
 	earlier := map[string][]model.Message{}
 	if len(firstRun) > 0 {
 		if err = eachRecordForKeys(filepath.Join(dir, "records.bin"), tbl, firstRun, func(r Record) {
-			earlier[r.Key] = append(earlier[r.Key], model.Message{Role: r.Role, Text: r.Text, Time: r.Time})
+			earlier[r.Key] = append(earlier[r.Key], model.Message{Role: r.Role, Text: r.Text, Time: r.Time, Branch: r.Branch})
 		}); err != nil {
 			_ = rw.Close()
 			return err
@@ -572,7 +537,7 @@ func appendImportedRecords(dir string, m *Manifest, recsByKey map[string][]Recor
 		// their lineage and how they ended.
 		ms := make([]model.Message, 0, len(recsByKey[key]))
 		for _, r := range recsByKey[key] {
-			ms = append(ms, model.Message{Role: r.Role, Text: r.Text, Time: r.Time})
+			ms = append(ms, model.Message{Role: r.Role, Text: r.Text, Time: r.Time, Branch: r.Branch})
 		}
 		batch := model.Session{Harness: meta.Harness, Messages: ms}
 		old := m.Sessions[key]
@@ -642,6 +607,18 @@ func appendImportedRecords(dir string, m *Manifest, recsByKey map[string][]Recor
 func shortHash(s string) string {
 	h := sha1.Sum([]byte(s)) //nolint:gosec // a short id, not a security hash
 	return strings.TrimLeft(hex.EncodeToString(h[:])[:12], "-")
+}
+
+// recordContentHash hashes a record's text and optional branch for sync
+// deduplication. Empty branch hashes text alone so legacy keys stay identical.
+func recordContentHash(text, branch string) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(text))
+	if branch != "" {
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(branch))
+	}
+	return h.Sum64()
 }
 
 // recordContentKey identifies one line of one session by what it says rather

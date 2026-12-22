@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -1816,6 +1815,9 @@ func parseClaudeGenericFromOffset(path string, offset int64) ([]model.Session, e
 	// Where each Bash call's record landed, so the result that arrives in a
 	// later record can stamp its outcome onto it.
 	commandAt := map[string][]int{}
+	editAt := map[string][]int{}
+	droppedEdits := map[int]bool{}
+	var pendingInlineEditSlots [][]int
 	forkedFrom := ""
 	err := scanJSONLFromOffset(path, offset, func(m map[string]any) {
 		typ, _ := m["type"].(string)
@@ -1890,8 +1892,24 @@ func parseClaudeGenericFromOffset(path string, offset int64) ([]model.Session, e
 				}
 			}
 			if IndexEdits() {
-				for _, e := range editSpansFromContent(msg["content"]) {
-					s.Messages = append(s.Messages, model.Message{Role: RoleEdit, Text: e, Time: t})
+				edits, inlineSeq := editItemsWithInlineFromContent(msg["content"])
+				base := len(s.Messages)
+				for _, e := range edits {
+					if e.ID != "" && e.ID != inlineToolID {
+						editAt[e.ID] = append(editAt[e.ID], len(s.Messages))
+					}
+					s.Messages = append(s.Messages, model.Message{Role: RoleEdit, Text: e.Text, Time: t})
+				}
+				for _, relIdxs := range inlineSeq {
+					if len(relIdxs) == 0 {
+						pendingInlineEditSlots = append(pendingInlineEditSlots, nil)
+						continue
+					}
+					slot := make([]int, len(relIdxs))
+					for i, r := range relIdxs {
+						slot[i] = base + r
+					}
+					pendingInlineEditSlots = append(pendingInlineEditSlots, slot)
 				}
 			}
 			if IndexWrites() {
@@ -1909,9 +1927,34 @@ func parseClaudeGenericFromOffset(path string, offset int64) ([]model.Session, e
 					}
 					s.Messages = append(s.Messages, model.Message{Role: RoleCommand, Text: cmd.Text, Time: t})
 				}
+			}
+			if IndexCommands() || len(editAt) > 0 || len(pendingInlineEditSlots) > 0 {
 				// The same stamp the typed parser writes, from the same
 				// fields.
 				for _, res := range toolOutcomesFromContent(msg["content"]) {
+					if res.ID == inlineToolID {
+						if len(pendingInlineEditSlots) > 0 {
+							editSlot := pendingInlineEditSlots[0]
+							pendingInlineEditSlots = pendingInlineEditSlots[1:]
+							if res.IsError {
+								for _, idx := range editSlot {
+									droppedEdits[idx] = true
+								}
+							}
+						}
+						continue
+					}
+					if idxs, ok := editAt[res.ID]; ok {
+						if res.IsError {
+							for _, idx := range idxs {
+								droppedEdits[idx] = true
+							}
+						}
+						delete(editAt, res.ID)
+					}
+					if !IndexCommands() {
+						continue
+					}
 					if _, ok := commandAt[res.ID]; !ok || !res.Known {
 						continue
 					}
@@ -1920,7 +1963,19 @@ func parseClaudeGenericFromOffset(path string, offset int64) ([]model.Session, e
 				}
 			}
 		}
+		if role == "user" {
+			pendingInlineEditSlots = nil
+		}
 	})
+	if len(droppedEdits) > 0 {
+		kept := s.Messages[:0]
+		for i, m := range s.Messages {
+			if !droppedEdits[i] {
+				kept = append(kept, m)
+			}
+		}
+		s.Messages = kept
+	}
 	if len(s.Messages) == 0 {
 		return nil, err
 	}
@@ -1971,14 +2026,6 @@ func scanGrokUpdates(path string, fn func(grokUpdateEvent)) error {
 	return scanGrokUpdatesFrom(path, 0, fn)
 }
 
-// notesParses counts the parses that actually read the file, for the test that
-// pins the memo.
-func notesParses() int {
-	notesMemo.Lock()
-	defer notesMemo.Unlock()
-	return notesMemo.parses
-}
-
 func parseNestedTime(m map[string]any, k, sub string) time.Time {
 	if x, ok := m[k].(map[string]any); ok {
 		return parseTimeAny(x[sub])
@@ -1996,6 +2043,34 @@ func toolPathsFromContent(v any) string { return toolPathsIn(v, claudeDialect) }
 
 // editSpansFromContent is claudeEditSpans for the reference parser.
 func editSpansFromContent(v any) []string { return editSpansIn(v, claudeDialect) }
+
+func editItemsWithInlineFromContent(v any) ([]claudeEditItem, [][]int) {
+	items, ok := v.([]any)
+	if !ok {
+		return nil, nil
+	}
+	var out []claudeEditItem
+	var inlineSeq [][]int
+	for _, it := range items {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		if t, _ := m["type"].(string); t != "tool_use" {
+			continue
+		}
+		id, _ := m["id"].(string)
+		var slot []int
+		for _, span := range editSpansIn([]any{m}, claudeDialect) {
+			slot = append(slot, len(out))
+			out = append(out, claudeEditItem{ID: id, Text: span})
+		}
+		if id == inlineToolID {
+			inlineSeq = append(inlineSeq, slot)
+		}
+	}
+	return out, inlineSeq
+}
 
 // wroteRecordsFromContent is claudeWroteRecords for the reference parser: the
 // written side of the same calls editSpansIn reads the replaced side of.
@@ -2030,7 +2105,9 @@ func toolOutcomesFromContent(v any) []claudeToolOutcome {
 			continue
 		}
 		bad, _ := m["is_error"].(bool)
-		out = append(out, claudeOutcome(id, bad, m["content"]))
+		res := claudeOutcome(id, bad, m["content"])
+		res.IsError = bad
+		out = append(out, res)
 	}
 	return out
 }
@@ -2053,65 +2130,6 @@ func GooseTurnFailure(sessionID string) string {
 
 func ReadJunieCompaction(sessionID string) (CompactionTranscript, bool, error) {
 	return ReadJunieCompactionFromTurnIfNew(sessionID, JunieTurn(sessionID), nil)
-}
-
-func LifecycleKeys(m map[string]Lifecycle) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-// AppendPromotedTagged appends a promoted note with no source time.
-func AppendPromotedTagged(project, title, text, session, state string, tags []string, now time.Time) error {
-	return AppendPromotedSourced(project, title, text, session, state, tags, time.Time{}, now)
-}
-
-// StaleCandidate pairs an accepted promoted note with a file it cites that was
-// modified in a newer session after the note was recorded.
-type StaleCandidate struct {
-	Note      PromotedNote
-	File      string
-	TouchedAt time.Time
-}
-
-// StaleCandidateNotes returns accepted notes whose cited files were touched in
-// sessions strictly newer than the note's timestamp.
-func StaleCandidateNotes(notes []PromotedNote, fileLastTouched map[string]time.Time) []StaleCandidate {
-	if len(notes) == 0 || len(fileLastTouched) == 0 {
-		return nil
-	}
-	normTouched := make(map[string]time.Time, len(fileLastTouched)*2)
-	for path, t := range fileLastTouched {
-		norm := strings.ToLower(filepath.ToSlash(path))
-		if t.After(normTouched[norm]) {
-			normTouched[norm] = t
-		}
-		base := filepath.Base(norm)
-		if t.After(normTouched[base]) {
-			normTouched[base] = t
-		}
-	}
-	var out []StaleCandidate
-	for _, n := range notes {
-		if n.State != "accepted" || n.At.IsZero() {
-			continue
-		}
-		for _, ref := range NoteFileRefs(n) {
-			key := strings.ToLower(filepath.ToSlash(ref))
-			touchedAt := normTouched[key]
-			if touchedAt.IsZero() {
-				touchedAt = normTouched[filepath.Base(key)]
-			}
-			if touchedAt.After(n.At) {
-				out = append(out, StaleCandidate{Note: n, File: ref, TouchedAt: touchedAt})
-				break
-			}
-		}
-	}
-	return out
 }
 
 // LoadOpencodeMatching reads the OpenCode sessions whose text contains q.
@@ -2160,10 +2178,6 @@ func HomeRoots() []string {
 		}
 	}
 	return out
-}
-
-func PromotedNoteID(sourceSession string) string {
-	return model.PromotedNoteID(sourceSession)
 }
 
 // A message that carries only tool results is not the user speaking, however

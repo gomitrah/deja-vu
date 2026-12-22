@@ -119,39 +119,6 @@ func frictionHashes(ms []model.Message) []uint64 {
 	return out
 }
 
-// PromotedNoteMetas returns the sessions that carry a promoted note's state —
-// the shape a decision has after it crosses a machine boundary, where the local
-// notes file knows nothing about it. Manifest only, so a caller in a hook pays a
-// map walk rather than a read (#2510).
-//
-// allow gates a session's project the way TopFriction's does.
-func PromotedNoteMetas(dir string, allow func(project string) bool) []SessionMeta {
-	if dir == "" {
-		dir = DefaultDir()
-	}
-	m, err := readVisibleManifest(dir)
-	if err != nil {
-		return nil
-	}
-	cands := viewsFor(m).promotedMetas()
-	if len(cands) == 0 {
-		return nil
-	}
-	pol := policy.Load()
-	excluded := sources.ExcludedHarnesses()
-	var out []SessionMeta
-	for _, meta := range cands {
-		if allow != nil && !allow(meta.Project) {
-			continue
-		}
-		if metaIgnoredOrExcluded(pol, excluded, meta) {
-			continue
-		}
-		out = append(out, meta)
-	}
-	return out
-}
-
 // FrictionSessions counts the sessions that hit one wall, by the signature a
 // FixPair carries. The manifest already holds every session's hashes and is
 // cached, so a caller in a hook pays a map walk rather than a read — which is
@@ -227,15 +194,176 @@ func TopFriction(dir string, n int, allow func(project string) bool) []Friction 
 	return topFriction(dir, n, allow, nil)
 }
 
-// OpenFriction is TopFriction without the walls a person settled with `deja
-// friction --settle`, for the surfaces that tell an agent or a reader what is
-// still in the way. They are dropped before the cut, so a settled wall does not
-// cost the next one its slot.
+// OpenFriction returns recurring friction walls for surfaces that tell an agent
+// or a reader what is still in the way.
 func OpenFriction(dir string, n int, allow func(project string) bool) []Friction {
-	return topFriction(dir, n, allow, policy.LoadSettled())
+	return topFriction(dir, n, allow, nil)
 }
 
-func topFriction(dir string, n int, allow func(project string) bool, settled policy.Settled) []Friction {
+// OpenFrictionWhere counts only eligible carriers.
+func OpenFrictionWhere(dir string, eligible func(SessionMeta) bool) []Friction {
+	return topFriction(dir, 0, nil, eligible)
+}
+
+// ProjectFrictionWall is one recurring friction wall scoped to its project.
+type ProjectFrictionWall struct {
+	Project string
+	Friction
+}
+
+// OpenFrictionGroupedByProject recovers friction wall text across multiple
+// projects in one manifest read and one shared frictionReader pass, never
+// pooling counts or text across projects.
+func OpenFrictionGroupedByProject(dir string, countsByProject map[string]map[uint64]int, allowedSessions map[string]bool, limit int) []ProjectFrictionWall {
+	if len(countsByProject) == 0 {
+		return nil
+	}
+	projects := make(map[string]map[uint64]int)
+	for proj, counts := range countsByProject {
+		if proj == "" {
+			continue
+		}
+		for h, n := range counts {
+			if n >= FrictionMinSessions {
+				if projects[proj] == nil {
+					projects[proj] = map[uint64]int{}
+				}
+				projects[proj][h] = n
+			}
+		}
+	}
+	if len(projects) == 0 {
+		return nil
+	}
+	if dir == "" {
+		dir = DefaultDir()
+	}
+	m, err := readVisibleManifest(dir)
+	if err != nil {
+		return nil
+	}
+	pol := policy.Load()
+	excluded := sources.ExcludedHarnesses()
+	type projHash struct {
+		project string
+		hash    uint64
+	}
+	byPH := make(map[projHash][]SessionMeta)
+	for _, meta := range m.Sessions {
+		hashes, ok := projects[meta.Project]
+		if !ok || metaIgnoredOrExcluded(pol, excluded, meta) {
+			continue
+		}
+		for _, h := range meta.Hit {
+			if _, wanted := hashes[h]; wanted {
+				ph := projHash{project: meta.Project, hash: h}
+				byPH[ph] = append(byPH[ph], meta)
+			}
+		}
+	}
+	type cluster struct {
+		project string
+		hash    uint64
+		count   int
+		metas   []SessionMeta
+	}
+	var cs []cluster
+	allWant := make(map[uint64]string)
+	wantByProj := make(map[string]map[uint64]string)
+	for ph, metas := range byPH {
+		if len(metas) < FrictionMinSessions {
+			continue
+		}
+		sort.Slice(metas, func(i, j int) bool {
+			if !metas[i].Updated.Equal(metas[j].Updated) {
+				return metas[i].Updated.After(metas[j].Updated)
+			}
+			return metas[i].Key() < metas[j].Key()
+		})
+		if allowedSessions != nil && !allowedSessions[metas[0].Key()] {
+			continue
+		}
+		cs = append(cs, cluster{
+			project: ph.project,
+			hash:    ph.hash,
+			count:   projects[ph.project][ph.hash],
+			metas:   metas,
+		})
+		allWant[ph.hash] = ""
+		if wantByProj[ph.project] == nil {
+			wantByProj[ph.project] = map[uint64]string{}
+		}
+		wantByProj[ph.project][ph.hash] = ""
+	}
+	if len(cs) == 0 {
+		return nil
+	}
+	sort.Slice(cs, func(i, j int) bool {
+		if cs[i].count != cs[j].count {
+			return cs[i].count > cs[j].count
+		}
+		if !cs[i].metas[0].Updated.Equal(cs[j].metas[0].Updated) {
+			return cs[i].metas[0].Updated.After(cs[j].metas[0].Updated)
+		}
+		if cs[i].metas[0].ID != cs[j].metas[0].ID {
+			return cs[i].metas[0].ID < cs[j].metas[0].ID
+		}
+		return cs[i].hash < cs[j].hash
+	})
+	rd := newFrictionReader(dir, m)
+	rd.texts = loadFrictionTexts(dir, m, allWant)
+	var out []ProjectFrictionWall
+	for i, c := range cs {
+		if limit > 0 && len(out) >= limit {
+			last := out[limit-1]
+			lastCount := projects[last.Project][last.Hash]
+			if c.count != lastCount || !c.metas[0].Updated.Equal(last.Last) || c.metas[0].ID != last.Sessions[0].ID {
+				break
+			}
+		}
+		want := wantByProj[c.project]
+		if want[c.hash] == "" {
+			rd.ahead = rd.ahead[:0]
+			if limit <= 0 || len(out) < limit {
+				for _, next := range cs[i+1:] {
+					if limit > 0 && len(rd.ahead) >= limit-len(out)-1 {
+						break
+					}
+					if wantByProj[next.project][next.hash] == "" {
+						rd.ahead = append(rd.ahead, next.metas[0])
+					}
+				}
+			}
+			frictionTexts(rd, c.metas, want, c.hash)
+		}
+		if want[c.hash] == "" {
+			continue
+		}
+		out = append(out, ProjectFrictionWall{
+			Project:  c.project,
+			Friction: Friction{Text: want[c.hash], Sessions: c.metas, Last: c.metas[0].Updated, Hash: c.hash},
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ni, nj := projects[out[i].Project][out[i].Hash], projects[out[j].Project][out[j].Hash]
+		if ni != nj {
+			return ni > nj
+		}
+		if !out[i].Last.Equal(out[j].Last) {
+			return out[i].Last.After(out[j].Last)
+		}
+		if out[i].Sessions[0].ID != out[j].Sessions[0].ID {
+			return out[i].Sessions[0].ID < out[j].Sessions[0].ID
+		}
+		return out[i].Text < out[j].Text
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+func topFriction(dir string, n int, allow func(project string) bool, eligible func(SessionMeta) bool) []Friction {
 	if dir == "" {
 		dir = DefaultDir()
 	}
@@ -253,7 +381,7 @@ func topFriction(dir string, n int, allow func(project string) bool, settled pol
 	pol := policy.Load()
 	excluded := sources.ExcludedHarnesses()
 	for _, meta := range m.Sessions {
-		if allow != nil && !allow(meta.Project) {
+		if (allow != nil && !allow(meta.Project)) || (eligible != nil && !eligible(meta)) {
 			continue
 		}
 		if metaIgnoredOrExcluded(pol, excluded, meta) {
@@ -270,9 +398,6 @@ func topFriction(dir string, n int, allow func(project string) bool, settled pol
 	var cs []cluster
 	for h, metas := range byHash {
 		if len(metas) < FrictionMinSessions {
-			continue
-		}
-		if settled.Hides(WallHandle(h), NewestStart(metas)) {
 			continue
 		}
 		// Ties broken by key: the newest carrier's line is the wall's text,

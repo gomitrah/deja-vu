@@ -89,20 +89,77 @@ func RecentMatchingCounted(dir string, n int, o query.Options) ([]model.Session,
 	// every ranked surface filtered it out (#2541).
 	out = ignoredByPolicy(out)
 	total := len(out)
-	return newestN(out, n), total, nil
+	return newestNWithPrimary(out, n, o.PrimaryProjects), total, nil
+}
+
+// ProjectsForRemote returns sorted distinct project names whose indexed
+// sessions share canonical remote, excluding repo-origin entries, excluded
+// harnesses/projects, and policy-ignored sessions (#6819).
+func ProjectsForRemote(dir, remote string) []string {
+	remote = strings.TrimSpace(remote)
+	if remote == "" {
+		return nil
+	}
+	if dir == "" {
+		dir = DefaultDir()
+	}
+	unlock, ok, err := tryLockDir(dir)
+	if err != nil {
+		return nil
+	}
+	if ok {
+		defer unlock()
+	}
+	m, err := readVisibleManifest(dir)
+	if err != nil {
+		return nil
+	}
+	pol, excluded := metaIgnoredOrExcludedLoad()
+	ex := sources.NewExcluder()
+	seen := make(map[string]bool)
+	var out []string
+	for _, meta := range m.Sessions {
+		if meta.Remote != remote || meta.Project == "" || strings.HasPrefix(meta.Project, model.RepoOriginPrefix) {
+			continue
+		}
+		if metaIgnoredOrExcluded(pol, excluded, meta) || ex.Match(meta.Project) {
+			continue
+		}
+		if seen[meta.Project] {
+			continue
+		}
+		seen[meta.Project] = true
+		out = append(out, meta.Project)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // newestN orders sessions newest first and keeps the first n, or all of them
-// for n <= 0. The screen's home list asks for 60 of 27k on a large history:
-// sorting all of them to keep the top cost ~18 ms of every tab switch, so a
-// bounded list holds the newest n seen so far and most sessions are turned
-// away with one comparison against its oldest.
+// for n <= 0.
 func newestN(ss []model.Session, n int) []model.Session {
+	return newestNWithPrimary(ss, n, nil)
+}
+
+// newestNWithPrimary is newestN, preferring sessions matching primary on
+// equal Updated timestamps so an exact-project checkout wins ties over a
+// remote-only sibling clone (#6819).
+func newestNWithPrimary(ss []model.Session, n int, primary []string) []model.Session {
+	better := func(a, b model.Session) bool {
+		if a.Updated.Equal(b.Updated) && len(primary) > 0 {
+			pa := query.ProjectAnyMatches(a.Project, a.From, primary)
+			pb := query.ProjectAnyMatches(b.Project, b.From, primary)
+			if pa != pb {
+				return pa
+			}
+		}
+		return newestFirstSession(a, b)
+	}
 	cmp := func(a, b model.Session) int {
-		if newestFirstSession(a, b) {
+		if better(a, b) {
 			return -1
 		}
-		if newestFirstSession(b, a) {
+		if better(b, a) {
 			return 1
 		}
 		return 0
@@ -116,7 +173,7 @@ func newestN(ss []model.Session, n int) []model.Session {
 	}
 	top := make([]model.Session, 0, n)
 	for _, s := range ss {
-		if len(top) == n && !newestFirstSession(s, top[n-1]) {
+		if len(top) == n && !better(s, top[n-1]) {
 			continue
 		}
 		i, _ := slices.BinarySearchFunc(top, s, cmp)
@@ -453,10 +510,9 @@ func sessionsForMetasInRolesWindowedTail(dir string, metas []SessionMeta, roles 
 		return nil, err
 	}
 	for i := range out {
-		if tail > 0 && len(out[i].Messages) > tail && !IsPromotedNote(out[i].Harness, out[i].ID, out[i].OrigID) {
+		if tail > 0 && len(out[i].Messages) > tail {
 			out[i].Messages = out[i].Messages[len(out[i].Messages)-tail:]
 		}
-		orderPromotedNote(&out[i])
 	}
 	return ignoredByPolicy(out), nil
 }
@@ -505,7 +561,7 @@ func sessionsForMetasInWindowedTail(dir string, m Manifest, metas []SessionMeta,
 	}
 	err := eachRecordForKeysInRolesWindowedTail(filepath.Join(dir, "records.bin"), tbl, keys, roles, matchedByKey, tail, func(r Record) {
 		if i, ok := want[r.Key]; ok {
-			out[i].Messages = append(out[i].Messages, model.Message{Role: r.Role, Text: r.Text, Time: r.Time})
+			out[i].Messages = append(out[i].Messages, model.Message{Role: r.Role, Text: r.Text, Time: r.Time, Branch: r.Branch})
 		}
 	})
 	return out, err
@@ -752,32 +808,4 @@ func sameDir(a, b string) bool {
 func homeDir() string {
 	h, _ := os.UserHomeDir()
 	return h
-}
-
-// IsPromotedNote reports whether a session is a promoted note, on this machine
-// or on the one it came from. Import renames sessions to imported-<hash>, so
-// the id alone stops answering the question after a sync (#975).
-func IsPromotedNote(harness, id, origID string) bool {
-	return model.IsPromotedNote(harness, id, origID)
-}
-
-// orderPromotedNote keeps a promoted note's corrections newest-first. The
-// parser writes them that way (#812), but an incremental build appends the new
-// lines to what the log already holds, so the record order stopped saying which
-// answer holds: the snippet an agent reads led with the answer that had been
-// overturned (#944). Ordering on read fixes indexes already on disk too.
-func orderPromotedNote(s *model.Session) {
-	if !IsPromotedNote(s.Harness, s.ID, s.OrigID) || len(s.Messages) < 2 {
-		return
-	}
-	// Newest first by time; when a batch carries no timestamps — a hand-made
-	// one, or an older export — the file order is the record: the parser
-	// reverses it for the same reason (#812, #975).
-	sort.SliceStable(s.Messages, func(i, j int) bool {
-		a, b := s.Messages[i], s.Messages[j]
-		if a.Time.Equal(b.Time) {
-			return i > j
-		}
-		return a.Time.After(b.Time)
-	})
 }
