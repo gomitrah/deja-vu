@@ -109,8 +109,8 @@ func runHookAntigravity(dir string, stdin io.Reader, stdout io.Writer) error {
 		// last call edited: PreToolUse cannot say it here, so it rides the
 		// next invocation with the edit's result.
 		var steps []antigravityInjectStep
-		if recovery != "" {
-			steps = append(steps, antigravityInjectStep{EphemeralMessage: recovery})
+		if step, ok := antigravityRecoveryOrRefreshStep(dir, projectWorkspace, input.ConversationID, input.TranscriptPath, recovery, tailSteps); ok {
+			steps = append(steps, step)
 		}
 		editCalls := latestEditCallsFromSteps(tailSteps)
 		for _, c := range editCalls {
@@ -284,6 +284,87 @@ func antigravitySubagentIDs(transcriptPath string) []string {
 		out = append(out, id)
 	}
 	return out
+}
+
+func antigravityThrashFile(workspace string, steps []transcriptStep) (string, int) {
+	counts := map[string]int{}
+	bestFile := ""
+	bestCount := 0
+	lastCmdFailed := false
+	for _, st := range steps {
+		if st.Type == checkpointStepType {
+			break
+		}
+		if st.Type == "GENERIC" {
+			if isAntigravityToolFailure(st.Content) {
+				lastCmdFailed = true
+			} else if latestToolStepSucceededFromSteps([]transcriptStep{st}) {
+				lastCmdFailed = false
+			}
+			continue
+		}
+		calls, ok := st.ToolCalls.([]any)
+		if !ok {
+			continue
+		}
+		var stepPassedVerify bool
+		for _, rawCall := range calls {
+			call, _ := rawCall.(map[string]any)
+			if call == nil {
+				continue
+			}
+			name := mapString(call, "name", "tool_name", "toolName")
+			args, _ := call["args"].(map[string]any)
+			if isCommandTool(name) {
+				cmd := mapString(args, "CommandLine", "command", "command_line", "cmd")
+				if cmd != "" && isCoordVerifyCommand(cmd) && !lastCmdFailed && !isAntigravityToolFailure(st.Content) {
+					stepPassedVerify = true
+				}
+				continue
+			}
+			if coordToolAction(name, "", false) != coordActionEdit || args == nil {
+				continue
+			}
+			for _, p := range antigravityCallPaths(args) {
+				if cp := coordCanonicalPath(workspace, p); cp != "" {
+					counts[cp]++
+					if counts[cp] > bestCount {
+						bestCount = counts[cp]
+						bestFile = cp
+					}
+					break
+				}
+			}
+		}
+		lastCmdFailed = false
+		if stepPassedVerify {
+			return "", 0
+		}
+	}
+	if bestCount < midSessionThrashThreshold {
+		return "", 0
+	}
+	return bestFile, bestCount
+}
+
+func antigravityRecoveryOrRefreshStep(dir, projectWorkspace, conversationID, transcriptPath, recovery string, tailSteps []transcriptStep) (antigravityInjectStep, bool) {
+	if recovery != "" {
+		return antigravityInjectStep{EphemeralMessage: recovery}, true
+	}
+	refresh, tok := maybeMidSessionRefresh(dir, projectWorkspace, conversationID, transcriptPath, currentCoordFailStreak(dir, conversationID, projectWorkspace))
+	if refresh == "" {
+		if file, count := antigravityThrashFile(projectWorkspace, tailSteps); count >= midSessionThrashThreshold {
+			tok = fmt.Sprintf("midrefresh:thrash:%s:%d", shortHash(file), count/midSessionThrashThreshold)
+			if !loadSeen(dir).injected(conversationID)[tok] {
+				refresh = midSessionThrashLine(dir, conversationID, projectWorkspace, transcriptPath, coordDisplayPath(projectWorkspace, file), count)
+			}
+		}
+	}
+	if refresh == "" {
+		return antigravityInjectStep{}, false
+	}
+	rememberInjectedIDs(dir, conversationID, tok)
+	return antigravityInjectStep{EphemeralMessage: frameRecall(refresh)}, true
 }
 
 const antigravityLead = "The sessions below are from this project's recent history. If any is relevant to what the user asks next, call the deja tool in \"context\" mode (or recall_context) with the session id printed beside it — an id is exact, a phrase is a guess — to pull the full details before acting. \nIf one of these helps, open your reply with that one line and nothing more about it: déjà vu: <what it said> — reusing it (deja:<session id>). If none helps, say nothing about them.\n"

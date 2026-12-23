@@ -54,11 +54,11 @@ func extractSessionExperience(meta SessionMeta, s model.Session) experienceSessi
 
 var (
 	// EN: "<verb> <old> [to/with/for <new>]"
-	reExpPivotENForward = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_-])(?:dropped|drop|abandoned|abandon|ditched|ditch|avoid|skip|reverted|revert|removed|remove|replaced|replace|(?:switched|migrated|moved)(?:\s+away)?\s+from|don't\s+use|do\s+not\s+use|no\s+longer\s+use|instead\s+of(?:\s+using)?)\s+(?:the\s+|using\s+)?(` + expTokenExpr + `)(?:\s+(?:with|to|in\s+favor\s+of|into|for|and\s+(?:switched|moved|migrated|went)\s+to)\s+(?:the\s+)?(` + expTokenExpr + `))?`)
+	reExpPivotENForward = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_-])(?:dropped|drop|abandoned|abandon|ditched|ditch|avoid|reverted|revert|removed|remove|replaced|replace|(?:switched|migrated|moved)(?:\s+away)?\s+from|don't\s+use|do\s+not\s+use|no\s+longer\s+use|instead\s+of(?:\s+using)?)\s+(?:the\s+|using\s+)?(` + expTokenExpr + `)(?:\s+(?:with|to|in\s+favor\s+of|into|for|and\s+(?:switched|moved|migrated|went)\s+to)\s+(?:the\s+)?(` + expTokenExpr + `))?`)
 	// EN: "<verb> <new> instead of <old>"
 	reExpPivotENInstead = regexp.MustCompile(`(?i)\b(?:use|using|switched\s+to|switch\s+to|migrated\s+to|migrate\s+to|moved\s+to|prefer|chose|pick(?:ed)?)\s+(?:the\s+)?(` + expTokenExpr + `)(?:\s+v[0-9.]+)?\s+instead\s+of(?:\s+using)?\s+(?:the\s+)?(` + expTokenExpr + `)`)
 	// RU: "отказались от / заменили / вместо / не используем <old> [и перешли на / на / в пользу <new>]"
-	reExpPivotRUForward = regexp.MustCompile(`(?i)(?:отказались\s+от|убрали|убираем|не\s+используем|не\s+используй(?:те)?|не\s+тащи(?:ть)?|не\s+ставь|заменили|замени(?:ть)?|перешли\s+с|мигрировали\s+с|вместо)\s+(?:пакета\s+|библиотеки\s+)?(` + expTokenExpr + `)(?:\s*(?:и\s+(?:перешли|переходим)\s+на|на|в\s+пользу|используем|бер[её]м)\s+(` + expTokenExpr + `))?`)
+	reExpPivotRUForward = regexp.MustCompile(`(?i)(?:отказались\s+от|убрали|убираем|не\s+используем|не\s+используй(?:те)?|не\s+тащи(?:ть)?|не\s+ставь|заменили|замени(?:ть)?|перешли\s+с|мигрировали\s+с)\s+(?:пакета\s+|библиотеки\s+)?(` + expTokenExpr + `)(?:\s*(?:и\s+(?:перешли|переходим)\s+на|на|в\s+пользу|используем|бер[её]м)\s+(` + expTokenExpr + `))?`)
 	// RU: "перешли на / используем <new> вместо <old>"
 	reExpPivotRUInstead = regexp.MustCompile(`(?i)(?:используем|перешли\s+на|бер[её]м|выбрали|лучше\s+взять)\s+(` + expTokenExpr + `)\s+вместо\s+(` + expTokenExpr + `)`)
 
@@ -356,12 +356,24 @@ type editSpanEntry struct {
 	tokens []string
 }
 
+func isBarePlumbingSubject(sub string) bool {
+	switch sub {
+	case "stash", "stashes", "tag", "tags", "temp", "tmp", "cache", "caches", "debug", "head", "orig_head", "fetch_head", "wip":
+		return true
+	}
+	return false
+}
+
 func extractSessionAbandonedAndAdopted(project string, touched []string, ms []model.Message, ctx *expSessionCtx) ([]rawAbandonedExp, []string) {
 	abandoned := map[string]rawAbandonedExp{}
 	adopted := map[string]bool{}
 	var edits []editSpanEntry
 
 	addAbandoned := func(disp, repl, why string, files, syms []string, confirmed bool) {
+		trimmedDisp := strings.Trim(strings.TrimSpace(disp), "`\"'")
+		if strings.Contains(trimmedDisp, "@{") || (strings.HasSuffix(trimmedDisp, "@") && (!strings.HasPrefix(trimmedDisp, "@") || !strings.Contains(trimmedDisp, "/"))) {
+			return
+		}
 		dispClean := cleanExpToken(disp)
 		sub := normalizeExpSubject(dispClean)
 		dispQuoted := hasQuoteDelimiters(disp)
@@ -373,6 +385,9 @@ func extractSessionAbandonedAndAdopted(project string, touched []string, ms []mo
 		replSub := normalizeExpSubject(replClean)
 		if replSub == sub || isProjectSelfSubject(project, replSub) || !isPivotCandidateToken(replClean, replQuoted) {
 			replClean = ""
+		}
+		if replClean == "" && isBarePlumbingSubject(sub) {
+			return
 		}
 		if isUnquotedPlainProseWord(dispClean, dispQuoted) && !confirmed && !ctx.hasSessionTech(sub) {
 			replSub := normalizeExpSubject(replClean)
@@ -557,7 +572,11 @@ func IsNonHumanArtifact(text string) bool {
 		strings.HasPrefix(trimmed, "<SYSTEM_MESSAGE>") ||
 		strings.HasPrefix(trimmed, "[deja]") ||
 		strings.HasPrefix(trimmed, "<deja-recall>") ||
-		strings.HasPrefix(trimmed, "deja: [experience]") {
+		strings.HasPrefix(trimmed, "deja: [experience]") ||
+		strings.Contains(trimmed, "[experience] abandoned ") ||
+		strings.Contains(trimmed, "[experience] settled ") ||
+		strings.HasPrefix(strings.ToLower(trimmed), "déjà vu:") ||
+		strings.HasPrefix(strings.ToLower(trimmed), "deja vu:") {
 		return true
 	}
 	// Approval rationales describe permission, not engineering decisions.
@@ -766,7 +785,7 @@ var expPivotSpecs = []expPivotSpec{
 	{
 		re:        reExpPivotENForward,
 		script:    expScriptASCII,
-		triggers:  []string{"drop", "abandon", "ditch", "avoid", "skip", "revert", "remov", "replac", "switch", "migrat", "moved", "don't", "not", "longer", "instead"},
+		triggers:  []string{"drop", "abandon", "ditch", "avoid", "revert", "remov", "replac", "switch", "migrat", "moved", "don't", "not", "longer", "instead"},
 		lowGate:   true,
 		wordBound: true,
 		forward:   true,
@@ -782,7 +801,7 @@ var expPivotSpecs = []expPivotSpec{
 	{
 		re:       reExpPivotRUForward,
 		script:   expScriptCyrillic,
-		triggers: []string{"отказались", "убрал", "убира", "использу", "тащи", "ставь", "замен", "перешли", "мигрировали", "вместо"},
+		triggers: []string{"отказались", "убрал", "убира", "использу", "тащи", "ставь", "замен", "перешли", "мигрировали"},
 		lowGate:  true,
 		forward:  true,
 	},

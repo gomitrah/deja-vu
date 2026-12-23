@@ -1,0 +1,242 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/vshulcz/deja-vu/internal/digest"
+	"github.com/vshulcz/deja-vu/internal/hookengine"
+	"github.com/vshulcz/deja-vu/internal/index"
+	"github.com/vshulcz/deja-vu/internal/sources"
+	"github.com/vshulcz/deja-vu/internal/utf8cut"
+)
+
+const (
+	midSessionRefreshBytes      = 256 << 10
+	midSessionRefreshTools      = 90
+	midSessionRefreshFailStreak = 3
+	midSessionThrashThreshold   = 4
+	midSessionRefreshMaxBytes   = 280
+	midSessionTailProbeBytes    = 512 << 10
+)
+
+func currentCoordFailStreak(dir, sessionID, cwd string) int {
+	if dir == "" {
+		return 0
+	}
+	key := coordStreakStampKey(sessionID, cwd)
+	if key == "" {
+		return 0
+	}
+	return hookengine.NewCoordStore(dir).FailStreak(coordNow(), key)
+}
+
+func maybeMidSessionRefresh(dir, cwd, sessionID, transcriptPath string, failStreak int) (string, string) {
+	sessionID = strings.TrimSpace(sessionID)
+	if dir == "" || sessionID == "" || recallIsOff() || liveRulesDisabled() {
+		return "", ""
+	}
+	bucket := midSessionRefreshBucket(transcriptPath, failStreak)
+	if bucket == "" {
+		return "", ""
+	}
+	if loadSeen(dir).injected(sessionID)[bucket] {
+		return "", ""
+	}
+	rules := activeMidSessionRules(dir, cwd, sessionID, 2)
+	goal, fallbackRules := activeMidSessionGoalAndRules(dir, cwd, sessionID, transcriptPath)
+	if len(rules) == 0 && len(fallbackRules) > 0 {
+		rules = fallbackRules
+	}
+	if len(rules) == 0 && goal == "" && failStreak < midSessionRefreshFailStreak {
+		return "", ""
+	}
+	header := "Active constraints refresh:"
+	if failStreak >= midSessionRefreshFailStreak {
+		header = fmt.Sprintf("Active constraints refresh (fail streak %d):", failStreak)
+	}
+	var lines []string
+	lines = append(lines, header)
+	if goal != "" {
+		lines = append(lines, "- Goal: "+utf8cut.Bytes(goal, 96))
+	}
+	for _, r := range rules {
+		lines = append(lines, "- Rule: "+utf8cut.Bytes(r, 96))
+	}
+	if len(lines) == 1 && failStreak < midSessionRefreshFailStreak {
+		return "", ""
+	}
+	out := fitMidSessionRefresh(lines, midSessionRefreshMaxBytes)
+	if out == "" {
+		return "", ""
+	}
+	return out, bucket
+}
+
+func midSessionThrashLine(dir, sessionID, cwd, transcriptPath, displayPath string, count int) string {
+	if count < midSessionThrashThreshold || strings.TrimSpace(displayPath) == "" || recallIsOff() || liveRulesDisabled() {
+		return ""
+	}
+	rules := activeMidSessionRules(dir, cwd, sessionID, 2)
+	goal, fallbackRules := activeMidSessionGoalAndRules(dir, cwd, sessionID, transcriptPath)
+	if len(rules) == 0 && len(fallbackRules) > 0 {
+		rules = fallbackRules
+	}
+	lines := []string{
+		fmt.Sprintf("Active constraints refresh (repeated edits (%dx) on %s — re-check constraints before patching again):", count, displayPath),
+	}
+	if goal != "" {
+		lines = append(lines, "- Goal: "+utf8cut.Bytes(goal, 88))
+	}
+	for _, r := range rules {
+		lines = append(lines, "- Rule: "+utf8cut.Bytes(r, 88))
+	}
+	return fitMidSessionRefresh(lines, midSessionRefreshMaxBytes)
+}
+
+func midSessionRefreshBucket(transcriptPath string, failStreak int) string {
+	if failStreak >= midSessionRefreshFailStreak {
+		return fmt.Sprintf("midrefresh:fail:%d", failStreak/midSessionRefreshFailStreak)
+	}
+	transcriptPath = strings.TrimSpace(transcriptPath)
+	if transcriptPath == "" {
+		return ""
+	}
+	fi, err := os.Stat(transcriptPath)
+	if err != nil || fi.IsDir() || fi.Size() <= 0 {
+		return ""
+	}
+	if fi.Size() >= midSessionRefreshBytes {
+		return fmt.Sprintf("midrefresh:sz:%d", fi.Size()/midSessionRefreshBytes)
+	}
+	if calls := countTranscriptToolCalls(transcriptPath, fi.Size()); calls >= midSessionRefreshTools {
+		return fmt.Sprintf("midrefresh:tc:%d", calls/midSessionRefreshTools)
+	}
+	return ""
+}
+
+func countTranscriptToolCalls(path string, size int64) int {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = f.Close() }()
+	readLen := min(size, midSessionTailProbeBytes)
+	if size > readLen {
+		if _, seekErr := f.Seek(size-readLen, io.SeekStart); seekErr != nil {
+			return 0
+		}
+	}
+	buf, err := io.ReadAll(io.LimitReader(f, readLen))
+	if err != nil {
+		return 0
+	}
+	return bytes.Count(buf, []byte(`"tool_calls"`)) + bytes.Count(buf, []byte(`"tool_use"`))
+}
+
+func activeMidSessionRules(dir, cwd, sessionID string, limit int) []string {
+	if limit <= 0 {
+		return nil
+	}
+	repoKey := liveRuleRepoKey(cwd)
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range liveRuleStorePaths(dir) {
+		for _, rec := range slices.Backward(readLiveRuleRecords(p)) {
+			text := strings.TrimSpace(rec.Text)
+			if text == "" || isMalformedStandingRuleText(text) {
+				continue
+			}
+			sameSession := sessionID != "" && rec.From == sessionID
+			sameRepo := repoKey != "" && rec.Repo != "" && sameLiveRuleRepo(rec.Repo, repoKey)
+			if !sameSession && !sameRepo {
+				continue
+			}
+			norm := strings.ToLower(strings.Join(strings.Fields(text), " "))
+			if seen[norm] {
+				continue
+			}
+			seen[norm] = true
+			out = append(out, strings.Join(strings.Fields(text), " "))
+			if len(out) >= limit {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+func activeMidSessionGoalAndRules(dir, cwd, sessionID, transcriptPath string) (string, []string) {
+	state, found, err := index.Compaction(dir, sessionID, cwd)
+	if err == nil && found {
+		goal := strings.TrimSpace(state.Data.Objective.Text)
+		if goal == "" {
+			goal = strings.TrimSpace(state.Data.Goal.Text)
+		}
+		var rules []string
+		for _, r := range state.Data.Rules {
+			if norm := strings.Join(strings.Fields(strings.TrimSpace(r.Text)), " "); norm != "" && !isMalformedStandingRuleText(norm) {
+				rules = append(rules, norm)
+				if len(rules) >= 2 {
+					break
+				}
+			}
+		}
+		if goal != "" || len(rules) > 0 {
+			return strings.Join(strings.Fields(goal), " "), rules
+		}
+	}
+	transcriptPath = strings.TrimSpace(transcriptPath)
+	if transcriptPath == "" {
+		return "", nil
+	}
+	tr, trErr := sources.ReadCompactionTranscript(transcriptPath, sessionID)
+	if trErr != nil || len(tr.Session.Messages) == 0 {
+		return "", nil
+	}
+	ctx := digest.ExtractCompactionContext(tr.Session, digest.ExtractOptions{
+		Workspace:        compactionWorkspace(cwd),
+		SkipHeadMessages: tr.SkipHeadMessages,
+	})
+	goal := strings.TrimSpace(ctx.Objective.Text)
+	if goal == "" {
+		goal = strings.TrimSpace(ctx.Goal.Text)
+	}
+	var rules []string
+	for _, r := range ctx.Rules {
+		if norm := strings.Join(strings.Fields(strings.TrimSpace(r.Text)), " "); norm != "" && !isMalformedStandingRuleText(norm) {
+			rules = append(rules, norm)
+			if len(rules) >= 2 {
+				break
+			}
+		}
+	}
+	return strings.Join(strings.Fields(goal), " "), rules
+}
+
+func fitMidSessionRefresh(lines []string, limit int) string {
+	if len(lines) == 0 || limit <= 0 {
+		return ""
+	}
+	var kept []string
+	used := 0
+	for _, line := range lines {
+		need := len(line)
+		if len(kept) > 0 {
+			need++
+		}
+		if used+need > limit {
+			if len(kept) == 0 {
+				return utf8cut.Bytes(line, limit)
+			}
+			break
+		}
+		kept = append(kept, line)
+		used += need
+	}
+	return strings.Join(kept, "\n")
+}

@@ -410,7 +410,7 @@ func requestHookRefresh(dir, cwd string) {
 		return
 	}
 	cmd := proc.CommandContext(context.Background(), exe, "hook-refresh")
-	cmd.Env = append(refresh.ChildMemoryEnv(os.Environ()), "DEJA_HOOK_REFRESH=1", "CLAUDE_PROJECT_DIR="+cwd)
+	cmd.Env = append(refresh.ChildMemoryEnv(os.Environ()), "DEJA_HOOK_REFRESH=1", index.IndexTriggerEnv+"=hook:refresh", "CLAUDE_PROJECT_DIR="+cwd)
 	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {
 		_ = os.Remove(sentinel)
@@ -736,7 +736,7 @@ func hookDigestBuild(dir, fromPayload string, exclude []string, variants bool, c
 		// A rejected session belongs last, and the mark has to travel with it: the
 		// block listed the correction as a separate item and left the session it
 		// corrects unmarked (#761).
-		variant, _ = orderForInjection(variant)
+		variant, _ = filterSessionsForAutoInject(dir, variant)
 		variant, unseen := leadWithUnseen(dir, names, variant)
 		for i := range variant {
 			index.MarkUserRules(dir, &variant[i], names)
@@ -900,7 +900,15 @@ func requestWarmup(dir string) {
 
 func startDetachedWarmup(exe, sentinel string) error {
 	cmd := proc.CommandContext(context.Background(), exe, "index")
-	cmd.Env = append(refresh.ChildMemoryEnv(os.Environ()), refresh.SentinelEnv+"="+sentinel)
+	env := append(refresh.ChildMemoryEnv(os.Environ()), refresh.SentinelEnv+"="+sentinel)
+	if os.Getenv(index.IndexTriggerEnv) == "" {
+		trig := "warmup"
+		if strings.TrimSpace(mcpActiveClientName()) != "" {
+			trig = "mcp:warmup"
+		}
+		env = append(env, index.IndexTriggerEnv+"="+trig)
+	}
+	cmd.Env = env
 	// The child clears the sentinel only while it still holds this claim.
 	b, err := os.ReadFile(sentinel)
 	claim, claimed := parseWarmupClaim(b)

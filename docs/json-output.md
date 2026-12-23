@@ -752,6 +752,8 @@ transcript deja did not write.
 
 `teams` lists configured team memory stores and is omitted when no team is joined. Each entry reports its `id`, optional `name`, shard identity `member_id`, sync `mode` (`autopilot` or `manual`), optional `remote` URL, counts of `cards_active` and `queue_pending` items, optional `pending_push` flag when local commits await push, and optional `last_sync_ts` and `last_error` strings from the most recent sync attempt.
 
+`index_runs` reports the bounded ring buffer of up to 50 recent index write passes and significant lock waits stored beside the index directory in `<dir>.runs.jsonl`, and is omitted before any pass is recorded. Each entry contains `ts`, `pid`, `trigger`, `mode`, optional phase durations `lock_wait_ms`, `walk_ms`, `read_ms`, `write_ms`, and `sync_ms`, `total_ms`, and optional counts `files`, `buckets`, and `syncs`.
+
 ## `deja orient --json`
 
 Use `deja orient --project goprojects/net --since 7d --json` for the last seven
@@ -1235,6 +1237,12 @@ the text output, one line per fact, in the order the human-readable form prints
 them — a caller that wants to inject the block verbatim reads `lines` and does
 not have to re-assemble it.
 
+`checkpoint` lists derived subtask items when the transcript records file edits,
+verification runs, or open carry items. Each item carries `status` (`"verified"`,
+`"in_flight"`, or `"open"`), `text`, optional `evidence` (omitted when no
+verification command applies), and `provenance` (`session_id`, `harness`, `role`,
+and `at` when timed).
+
 Nothing is stored and nothing is asked of the agent; `deja handoff --json` reads
 the transcript each time it runs.
 
@@ -1287,12 +1295,17 @@ Use `harness` and the full `session_id` together to identify a session.
   `failed` gives the failing command when recorded. Neither is executed.
 - `gotcha` requires an error signature in at least three distinct
   sessions.
+- `bug-cluster` requires an abandoned approach mined across at least two
+  distinct sessions of one project.
 
-For both operational kinds, `sessions` lists the `session_count` distinct
+For operational kinds, `sessions` lists the `session_count` distinct
 citations newest first. The row repeats the newest citation and its date.
 `project` is omitted when unknown or when a gotcha spans projects. Transcript
-text is filtered for terminal display. These rows describe operational history
-and never become rules automatically.
+text is filtered for terminal display. Operational rows include `files` when
+touched paths recur across sessions, `target` naming the rule destination
+(`CODING_STANDARDS.md`, `AGENTS.md`, or `AGENTS.md + regression test`), and
+`draft_rule` with a starter rule line; all three are omitted when absent. These
+rows describe operational history and never become rules automatically.
 
 `--project` and `--since` filter evidence before counting sessions. The time
 used for filtering and ordering is the correction time, fix occurrence time,

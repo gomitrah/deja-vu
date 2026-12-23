@@ -161,6 +161,15 @@ func selectAntigravityWorkspaces(paths []string, convFallback string, steps []tr
 	if len(cands) == 0 {
 		return "", ""
 	}
+	var gitCands []string
+	for _, ws := range cands {
+		if fi, err := os.Stat(ws); err == nil && fi.IsDir() && sources.RepoRoot(ws) != "" {
+			gitCands = append(gitCands, ws)
+		}
+	}
+	if len(gitCands) > 0 {
+		cands = gitCands
+	}
 	hasExistingProject := false
 	for _, ws := range cands {
 		if fi, err := os.Stat(ws); err == nil && fi.IsDir() && len(digest.ProjectNameCandidates(ws)) > 0 {
@@ -168,7 +177,7 @@ func selectAntigravityWorkspaces(paths []string, convFallback string, steps []tr
 			break
 		}
 	}
-	for _, st := range slices.Backward(steps) {
+	for _, st := range steps {
 		calls, ok := st.ToolCalls.([]any)
 		if !ok {
 			continue
@@ -306,12 +315,18 @@ func editFileCallLines(dir string, calls []sources.EditCall, conversationID, wor
 		if c.ToolName != "" && !sources.IsCompactionEditTool(c.ToolName) {
 			toolName = "read_file"
 		}
+		fileCwd := workspace
+		if filepath.IsAbs(p) {
+			if r := sources.RepoRoot(filepath.Dir(filepath.Clean(p))); r != "" {
+				fileCwd = r
+			}
+		}
 		if line := runAntigravityHookTool(dir, map[string]any{
 			"hook_event_name": "PostToolUse",
 			"tool_name":       toolName,
 			"tool_input":      toolInput,
 			"session_id":      conversationID,
-			"cwd":             workspace,
+			"cwd":             fileCwd,
 		}); line != "" {
 			lines = append(lines, line)
 		}

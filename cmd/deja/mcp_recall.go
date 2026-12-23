@@ -709,6 +709,7 @@ func recallFinishRankedIn(dir, q string, limit, offset, budget int, r rankedReca
 	attachLifecycles(dir, hits)
 	twins := twinSessionsFor(dir)
 	demoted := demoteRejected(hits)
+	applyExperienceSupersession(dir, q, hits)
 	if offset > 0 {
 		// Past the read hits too: the total counts sessions ranking never
 		// read, and filters can leave fewer hits than the pool held.
@@ -1092,7 +1093,7 @@ func rankRecallWithOptionsBatch(dir, q, harness, project string, window int, lon
 			Activation:         policy.ActivationMCP,
 		})
 		live = poolScope.ExcludeIDs
-		o.ExcludeSessions, o.ExcludeUpTo = poolScope.ExcludeIDs, poolScope.ExcludeUpTo
+		o.ExcludeSessions, o.ExcludeUpTo, o.ExcludeFrom = poolScope.ExcludeIDs, poolScope.ExcludeUpTo, poolScope.ExcludeFrom
 		scope = poolScope.Projects
 		o.PoolScope = scope
 	}
