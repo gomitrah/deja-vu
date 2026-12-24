@@ -210,7 +210,7 @@ when empty:
 | `lifecycle` | state of an imported promoted note: `accepted`, `rejected`, `superseded` or `stale` |
 | `lifecycle_note` | the note left with that state |
 | `lifecycle_at` | when that state was set |
-| `kind` | the harness's own word for a session it did not get from a person typing: an agent spawned it (`sidechain` from Claude, `subagent` or `subagent_fork` from Grok, `subagent` from Hermes) or a scheduler ran it (`cron` from Hermes, which session start and the prompt hook never offer unasked), and whatever a harness deja has not met yet calls it; absent for sessions a person started |
+| `kind` | the harness's own word for a session it did not get from a person typing: an agent spawned it (`sidechain` from Claude, `subagent` or `subagent_fork` from Grok, `subagent` from Hermes), a scheduler ran it (`cron` from Hermes, which session start and the prompt hook never offer unasked), a non-interactive CLI/SDK invocation ran it (`headless`, skipped when `DEJA_INCLUDE_HEADLESS=0`), and whatever a harness deja has not met yet calls it; absent for sessions a person started |
 | `parent` | the session this one was spawned from, where the harness records the edge itself — deja never infers one |
 | `agent` | name of the agent or mode that ran the session |
 | `model` | `{provider, id}` of the model that ran the session, where the transcript records one |
@@ -1322,7 +1322,6 @@ tombstones, and optionally defers index compaction with `--defer-rebuild`:
   "sessions": 1,
   "messages": 6,
   "tombstones": 1,
-  "deferred": true,
   "dry_run": true,
   "results": [
     {
@@ -1337,7 +1336,7 @@ tombstones, and optionally defers index compaction with `--defer-rebuild`:
 `schema_version`, `sessions`, `messages`, and `tombstones` are always present.
 `deferred` is omitted unless `--defer-rebuild` recorded tombstones without a full
 rebuild. `dry_run` is omitted outside `--dry-run`. `results` holds per-selector
-or per-key entries (`id`, `key`, `status`) and is omitted when nothing matched;
+or per-key entries (`id`, `key`, `status`) and is omitted when empty;
 `key` is omitted on `not_found` entries. `status` is `erased`, `tombstoned`,
 `dry_run`, or `not_found`.
 
@@ -1350,8 +1349,7 @@ deja's index:
 {
   "schema_version": 2,
   "sessions": 1,
-  "tombstones": 1,
-  "deferred": true,
+  "tombstones": 0,
   "dry_run": true,
   "results": [
     {

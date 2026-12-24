@@ -39,17 +39,9 @@ func ReadRecords(dir string) ([]OffsetRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	var filterByVisible bool
-	var dead map[string]bool
-	switch {
-	case len(vis.Sessions) > 0:
-		filterByVisible = true
-	case len(IndexedSessionKeys(dir)) > 0:
-		// Every session in the manifest is tombstoned.
+	keepKey, empty := keyVisibilityFilter(dir, vis)
+	if empty {
 		return nil, nil
-	case hasTombstones(dir):
-		// Synthetic manifest with an empty Sessions map: still drop directly tombstoned keys.
-		dead = readTombstonesAt(dir)
 	}
 	atomic.AddInt64(&recordLogScans, 1)
 	var out []OffsetRecord
@@ -69,30 +61,57 @@ func ReadRecords(dir string) ([]OffsetRecord, error) {
 		if r.Key == "" {
 			continue
 		}
-		if filterByVisible {
-			if _, ok := vis.Sessions[r.Key]; !ok {
-				continue
-			}
-		} else if dead[r.Key] {
+		if keepKey != nil && !keepKey(r.Key) {
 			continue
 		}
 		out = append(out, OffsetRecord{Offset: off, Record: r})
 	}
 }
 
-// ReadRecordsAt reads the records at the given byte offsets in the log.
+// keyVisibilityFilter returns a session-key predicate for vis and whether the
+// entire manifest is tombstoned. A nil keep with empty=false accepts all keys.
+func keyVisibilityFilter(dir string, vis Manifest) (keep func(string) bool, empty bool) {
+	switch {
+	case len(vis.Sessions) > 0:
+		return func(key string) bool {
+			_, ok := vis.Sessions[key]
+			return ok
+		}, false
+	case len(IndexedSessionKeys(dir)) > 0:
+		// Every session in the manifest is tombstoned.
+		return nil, true
+	case hasTombstones(dir):
+		// Synthetic manifest with an empty Sessions map: still drop directly tombstoned keys.
+		dead := readTombstonesAt(dir)
+		return func(key string) bool {
+			return !dead[key]
+		}, false
+	default:
+		return nil, false
+	}
+}
+
+// ReadRecordsAt reads the visible records at the given byte offsets in the log.
 func ReadRecordsAt(dir string, offsets []int64) ([]OffsetRecord, error) {
 	f, t, err := openRecordLog(dir)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
+	vis, err := readVisibleManifest(dir)
+	if err != nil {
+		return nil, err
+	}
+	keepKey, empty := keyVisibilityFilter(dir, vis)
+	if empty {
+		return nil, nil
+	}
 	sorted := slices.Clone(offsets)
 	slices.Sort(sorted)
 	sorted = slices.Compact(sorted)
 	out := make([]OffsetRecord, 0, len(sorted))
 	err = eachOffsetRecordAtInRoles(f, sorted, t, nil, func(off int64, r Record) {
-		if r.Key != "" {
+		if r.Key != "" && (keepKey == nil || keepKey(r.Key)) {
 			out = append(out, OffsetRecord{Offset: off, Record: r})
 		}
 	})
@@ -381,6 +400,43 @@ func eachRecord(path string, t *recordTables, fn func(Record)) error {
 	})
 }
 
+func eachRecordStrict(path string, minSize int64, t *recordTables, fn func(Record) error) error {
+	f, err := openRecordFile(path, t)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if minSize > 0 {
+		fi, sErr := f.Stat()
+		if sErr != nil {
+			return sErr
+		}
+		if fi.Size() < minSize {
+			return fmt.Errorf("%w: record log size %d below manifest size %d", errCorruptIndex, fi.Size(), minSize)
+		}
+	}
+	w := newLogWalk(f, t, 0)
+	for {
+		_, payload, wErr := w.next()
+		if errors.Is(wErr, io.EOF) {
+			if minSize > 0 && w.off < minSize {
+				return io.ErrUnexpectedEOF
+			}
+			return nil
+		}
+		if wErr != nil {
+			return wErr
+		}
+		rec, decErr := decodeRecord(payload, t)
+		if decErr != nil {
+			return decErr
+		}
+		if cbErr := fn(rec); cbErr != nil {
+			return cbErr
+		}
+	}
+}
+
 // eachRecordForKeys walks the log decoding only records whose Key is in
 // want; other bodies are skipped after peeking the key field. On a large log
 // this trades a full decode of every record for a few length reads.
@@ -564,10 +620,19 @@ func eachOffsetRecordAtInRoles(f *os.File, offsets []int64, t *recordTables, rol
 	}
 	spans := make([]offsetSpan, 0, 16)
 	for i := 0; i < len(offsets); {
+		if offsets[i] < 0 {
+			return fmt.Errorf("%w: negative record offset %d", errCorruptIndex, offsets[i])
+		}
 		j := i + 1
-		for j < len(offsets) &&
-			offsets[j]-offsets[j-1] <= spanGapMax &&
-			offsets[j]-offsets[i] < spanSizeMax {
+		for j < len(offsets) {
+			if offsets[j] < 0 {
+				return fmt.Errorf("%w: negative record offset %d", errCorruptIndex, offsets[j])
+			}
+			if offsets[j] < offsets[j-1] ||
+				offsets[j]-offsets[j-1] > spanGapMax ||
+				offsets[j]-offsets[i] >= spanSizeMax {
+				break
+			}
 			j++
 		}
 		spans = append(spans, offsetSpan{i, j})
@@ -631,7 +696,11 @@ func eachOffsetRecordAtInRoles(f *os.File, offsets []int64, t *recordTables, rol
 
 func decodeOffsetSpan(f *os.File, spanOffs []int64, t *recordTables, roles map[string]bool, buf []byte, fn func(int64, Record)) ([]byte, error) {
 	start := spanOffs[0]
-	want := int(spanOffs[len(spanOffs)-1]-start) + readAheadSize
+	endOff := spanOffs[len(spanOffs)-1]
+	if start < 0 || endOff < start || endOff-start > spanSizeMax {
+		return buf, fmt.Errorf("%w: invalid offset span [%d, %d]", errCorruptIndex, start, endOff)
+	}
+	want := int(endOff-start) + readAheadSize
 	if cap(buf) < want {
 		buf = make([]byte, want)
 	}
@@ -645,6 +714,9 @@ func decodeOffsetSpan(f *os.File, spanOffs []int64, t *recordTables, roles map[s
 	}
 	b = b[:n]
 	for _, off := range spanOffs {
+		if off < start || off > endOff {
+			return buf, fmt.Errorf("%w: offset %d outside span [%d, %d]", errCorruptIndex, off, start, endOff)
+		}
 		if t.isDead(off) {
 			continue
 		}

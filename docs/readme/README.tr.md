@@ -6,7 +6,7 @@
 </p>
 
 <p align="center"><b>Claude Code, Codex, Cursor, OpenCode, Gemini CLI (+50 araç daha) için anında yerel bellek — diskinizde zaten duran oturum kayıtlarını okur.</b><br>
-Araçlar arası devir &middot; makineler arası şifreli SSH eşitleme &middot; <b>0</b> LLM çağrısı, <b>$0</b> API maliyeti &middot; SQLite FTS5 &middot; tek Go ikilisi.</p>
+Araçlar arası devir &middot; makineler arası şifreli SSH eşitleme &middot; <b>0</b> LLM çağrısı, <b>$0</b> API maliyeti &middot; yerel ters dizin &middot; tek Go ikilisi.</p>
 
 <!-- lang-switcher:start -->
 <p align="center"><a href="../../README.md">English</a> | <a href="README.zh.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a> | <a href="README.es.md">Español</a> | <a href="README.pt.md">Português</a> | <a href="README.fr.md">Français</a> | <a href="README.de.md">Deutsch</a> | <a href="README.ru.md">Русский</a> | Türkçe | <a href="README.hi.md">हिन्दी</a></p>
@@ -219,7 +219,7 @@ Başvuru: [CLI komutları](https://vshulcz.github.io/deja-vu/guide/commands.html
 
 | Araç | Parametreler | Dönüş değeri |
 | --- | --- | --- |
-| `deja` | `mode`, `q`, `scope?`, `kind?`, `topic?`, `body?`, `harness?`, `project?`, `since?`, `limit?` | Seçilen moda özel boyut sınırlı yanıt. |
+| `deja` | `mode`, `q`, `scope?`, `kind?`, `topic?`, `body?`, `harness?`, `project?`, `since?`, `limit?`, `offset?` | Seçilen moda özel boyut sınırlı yanıt. |
 
 | Mod | `q` | İsteğe bağlı | Dönüş değeri |
 | --- | --- | --- | --- |
@@ -450,4 +450,4 @@ Hata bildirimlerini [GitHub Issues](https://github.com/vshulcz/deja-vu/issues) �
 
 MIT © [Vladislav Shulcz](https://github.com/vshulcz)
 
-<!-- source-sha256: 62ff784e4fa1d252 -->
+<!-- source-sha256: 630348a86fdfafea -->

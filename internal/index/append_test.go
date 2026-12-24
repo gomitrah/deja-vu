@@ -922,6 +922,9 @@ func TestASwapParksPastACopyAReaderHolds(t *testing.T) {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
+		if err := stampIndexOwner(d); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(d, "id"), []byte(filepath.Base(d)), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -1055,7 +1058,9 @@ func TestFinishingAScrubRestampsTheSidecarsAKilledPassLeft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restamp(filepath.Join(inc, recordOffsetsFile), after, pre)
+	if rErr := restamp(filepath.Join(inc, recordOffsetsFile), after, pre); rErr != nil {
+		t.Fatal(rErr)
+	}
 	if err = markScrubPending(inc); err != nil {
 		t.Fatal(err)
 	}
@@ -2333,6 +2338,10 @@ func TestIncrementalRetryAndResumesDoNotMultiplyMalformedDiagnostics(t *testing.
 		body := fmt.Sprintf("{\"ts\":\"2026-07-01T10:00:0%dZ\",\"project\":\"alpha\",\"text\":\"v%d\"}\nnot-json\n", n%10, n)
 		if writeErr := os.WriteFile(p2, []byte(body), 0o644); writeErr != nil {
 			t.Fatal(writeErr)
+		}
+		ts := time.Unix(1_700_000_000+int64(n)+1, 0)
+		if chtErr := os.Chtimes(p2, ts, ts); chtErr != nil {
+			t.Fatal(chtErr)
 		}
 	}
 	writeGen(0)

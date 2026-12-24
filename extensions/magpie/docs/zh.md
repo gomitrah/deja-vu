@@ -12,7 +12,7 @@
 
 ![deja-vu 演示](https://raw.githubusercontent.com/vshulcz/deja-vu/main/assets/demo.gif)
 
-> 在所有通过 [Magpie](https://github.com/yetone/magpie) 发往上游模型的对话请求里，自动附带来自本地 52 款其他编程智能体（Claude Code、Codex、Cursor、Gemini CLI、OpenClaw、Hermes 等）的跨智能体历史记忆。
+> 在所有通过 [Magpie](https://github.com/yetone/magpie) 发往上游模型的对话请求里，自动附带来自本地 54 款其他编程智能体（Claude Code、Codex、Cursor、Gemini CLI、OpenClaw、Hermes 等）的跨智能体历史记忆。
 
 基于单文件 Go 二进制 `deja` 与本地 BM25 全文索引运行，支持 OpenAI（`chat`、`responses`）、Anthropic（`anthropic`）和 Gemini（`gemini`）协议的 Magpie 请求路径，不启用任何额外大模型与云端向量库；除明确运行的命令以及可通过 `DEJA_OFFLINE=1` 关闭的每日版本检查外，扩展自身不产生外发连接。
 
@@ -55,7 +55,8 @@ deja blame internal/auth/jwt.go:42   # 追踪代码行来源会话
 
 | 选项 | 默认值 | 说明 |
 |---|---|---|
-| `requestTimeoutMs` | `800` | 调用 `deja` 子进程的超时时间（允许范围 `50`–`5000` 毫秒） |
+| `gatewayTimeoutMs` | `2000` | Magpie 网关自身的 hook 超时（`100`–`30000` 毫秒）。插件会把 `requestTimeoutMs` 限制在该预算之内，避免网关以「gateway request hook failed or timed out」中止 hook。 |
+| `requestTimeoutMs` | `800` | 调用 `deja` 子进程的超时时间（允许范围 `50`–`5000` 毫秒，且不超过 `gatewayTimeoutMs` − `150`） |
 | `maxBytes` | `4000` | 单次注入记忆的最大字节数（允许范围 `256`–`32768`） |
 | `recallRemote` | `false` | 是否对非本地来源的网关请求启用召回 |
 | `allowUnscoped` | `false` | 缺少 `ctx.cwd` 时是否仍允许跨全局索引查询 |
@@ -67,7 +68,7 @@ deja blame internal/auth/jwt.go:42   # 追踪代码行来源会话
 
 | 召回率 | Token 用量 | 索引与检索耗时 |
 |---|---|---|
-| LongMemEval-S **97.2% R@5**（470 题清洗后测得 88.9% hit@1） | **token 减少 58%**（同一仓储重复任务） | **13.6 秒**索引 19,195 个历史会话 / 跨越 53 个编程智能体的检索仅 **0.7 ms** |
+| LongMemEval-S **97.2% R@5**（470 题清洗后测得 88.9% hit@1） | **token 减少 58%**（同一仓储重复任务） | **13.6 秒**索引 19,195 个历史会话 / 跨越 55 个编程智能体的检索仅 **0.7 ms** |
 
 ### 与同类对比
 
@@ -83,7 +84,7 @@ deja blame internal/auth/jwt.go:42   # 追踪代码行来源会话
 
 | 工具 | 已有历史（第零天） | 需要 LLM / 密钥 | MCP 工具定义开销 / 轮 | 索引 19,195 个会话 | 运行体积 |
 | --- | --- | --- | --- | --- | --- |
-| **deja-vu** | **有** — 53 款智能体（`36/100` hit@5） | **无需**（`$0`） | **477 tokens**（1 个工具） | **13.6 秒**（中位 `97 ms`） | **18.6 MB** Go 二进制，无常驻进程 |
+| **deja-vu** | **有** — 55 款智能体（`36/100` hit@5） | **无需**（`$0`） | **477 tokens**（1 个工具） | **13.6 秒**（中位 `97 ms`） | **18.6 MB** Go 二进制，无常驻进程 |
 | [claude-mem](https://github.com/thedotmack/claude-mem) | 无 — 从零记录（`0/100`） | 需要（模型观察器） | 2,307 tokens（15 个工具） | —（仅向后记录） | Bun 进程 + SQLite + Chroma |
 | [MemPalace](https://github.com/MemPalace/mempalace) | 需执行 `mine`（`20/100` hit@5） | 本地嵌入模型 | 8,183 tokens（45 个工具） | 约 3 小时（中位 `2.6 s`） | 312 MB + 168 MB 模型 + Chroma |
 | [agentmemory](https://github.com/rohitg00/agentmemory) | 导入 Claude JSONL（`34/100`） | 可选（无密钥 BM25） | 745 tokens（7 个工具） | 95 秒（中位 `145 ms`） | 689 MB npm + 28 MB 引擎，4 端口 |
@@ -101,4 +102,4 @@ deja blame internal/auth/jwt.go:42   # 追踪代码行来源会话
 
 [deja-vu](https://github.com/vshulcz/deja-vu) 生态组件。MIT 协议。
 
-<!-- source-sha256: ab10cfde331cc5ca -->
+<!-- source-sha256: 1ae94794a758798b -->

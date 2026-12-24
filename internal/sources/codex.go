@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/vshulcz/deja-vu/internal/model"
+	"github.com/vshulcz/deja-vu/internal/sources/ingestio"
 )
 
 // CodexHome is where the Codex CLI itself keeps state; CODEX_HOME relocates
@@ -138,12 +139,7 @@ func codexRolloutWanted(p string) bool {
 	if !strings.Contains(filepath.Base(p), "rollout-") {
 		return false
 	}
-	for _, suf := range codexRolloutSuffixes {
-		if strings.HasSuffix(p, suf) {
-			return true
-		}
-	}
-	return false
+	return ingestio.HasExt(p, codexRolloutSuffixes...)
 }
 
 // codexSessionDirs are the directories a rollout lives in. `archived_sessions`
@@ -157,13 +153,15 @@ func codexSessionDirs(root string) []string {
 func codexSessionID(path string) string {
 	base := strings.TrimPrefix(filepath.Base(path), "rollout-")
 	for _, suf := range codexRolloutSuffixes {
-		base = strings.TrimSuffix(base, suf)
+		if ingestio.HasExt(base, suf) {
+			base = base[:len(base)-len(suf)]
+		}
 	}
 	return base
 }
 
 // codexCompressed reports whether this rollout needs the zstd CLI to be read.
-func codexCompressed(p string) bool { return strings.HasSuffix(p, ".jsonl.zst") }
+func codexCompressed(p string) bool { return ingestio.HasExt(p, ".jsonl.zst") }
 
 // CodexCompressedFiles lists the rollouts that need zstd, for the skip note.
 func CodexCompressedFiles() []string {
@@ -435,13 +433,15 @@ func parseCodexRolloutPath(path string, offset int64, id, project, harness strin
 	var seedLastTokens int64
 	if offset > 0 {
 		var seedBranch string
-		if id, cwd, payload, at := codexRolloutHead(path); id != "" {
-			s.ID, headID = id, id
+		if id, cwd, payload, at := codexRolloutHead(path); payload != nil {
+			if id != "" {
+				s.ID, headID = id, id
+			}
 			// The read from the start touches the meta line's time too. A
 			// rollout first read with nothing but its meta held no session,
 			// so its start would come from the tail alone.
 			s.Touch(at)
-			s.Kind, s.Parent = codexLineage(payload)
+			s.Kind, s.Parent = codexLineage(s.Harness, payload)
 			seedProvider, _ = payload["model_provider"].(string)
 			seedBranch = codexGitBranch(payload)
 			if cwd != "" {
@@ -1049,7 +1049,7 @@ func codexApplySessionMeta(s *model.Session, payload map[string]any, cwd, modelP
 		*cwd = c
 		s.Project = projectName(c)
 	}
-	s.Kind, s.Parent = codexLineage(payload)
+	s.Kind, s.Parent = codexLineage(s.Harness, payload)
 	if prov, _ := payload["model_provider"].(string); prov != "" {
 		*modelProvider = prov
 		s.SetModel(prov, "")
@@ -1808,7 +1808,7 @@ func codexRolloutHead(path string) (id, cwd string, payload map[string]any, at t
 // the edge to leave a live session's sub-agents out of it (#4547). A fork's
 // names the thread it was forked from, as forked_from_id, and a fork is not
 // told about its own source as if it were earlier work (#4549).
-func codexLineage(payload map[string]any) (kind, parent string) {
+func codexLineage(harness string, payload map[string]any) (kind, parent string) {
 	src, _ := payload["source"].(map[string]any)
 	sub, _ := src["subagent"].(map[string]any)
 	spawn, _ := sub["thread_spawn"].(map[string]any)
@@ -1824,6 +1824,11 @@ func codexLineage(payload map[string]any) (kind, parent string) {
 	}
 	if p, _ := payload["forked_from_id"].(string); p != "" {
 		return "fork", p
+	}
+	if harness == "codex" {
+		if srcStr, _ := payload["source"].(string); srcStr == "exec" {
+			return model.KindHeadless, ""
+		}
 	}
 	return "", ""
 }

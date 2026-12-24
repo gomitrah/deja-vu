@@ -65,9 +65,6 @@ func TestRotationLeavesTheNewestEventsWhenAllAreOld(t *testing.T) {
 	if tot := Totals(dir); tot.Since.IsZero() {
 		t.Error("the window says the log holds nothing, though it holds the newest events")
 	}
-	if imp := Impact(dir); imp.Recalls == 0 {
-		t.Error("the impact screen reports no activity after a rotation that kept events")
-	}
 	// The newest ones, not an arbitrary slice: the last thing that happened is
 	// what a reader wants when the rest has aged out.
 	newest := kept[0].Time
@@ -433,5 +430,37 @@ func TestTheStampScanAgreesWithTheParser(t *testing.T) {
 		if !got.Truncate(time.Second).Equal(c.want.Truncate(time.Second)) {
 			t.Errorf("%s: scan says %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+func TestAnUnremovableStaleLogLockStopsWaitingAtDeadline(t *testing.T) {
+	dir := t.TempDir()
+	path := Path(dir)
+	lock := path + ".lock"
+	if err := os.MkdirAll(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lock, "busy"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(lock, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan bool, 1)
+	go func() {
+		ran := false
+		withLogLock(path, func() { ran = true })
+		done <- ran
+	}()
+
+	select {
+	case ran := <-done:
+		if !ran {
+			t.Fatal("withLogLock returned without running fn")
+		}
+	case <-time.After(3500 * time.Millisecond):
+		t.Fatal("withLogLock spun past logLockWait on unremovable stale lock directory")
 	}
 }

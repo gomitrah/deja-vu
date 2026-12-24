@@ -6,7 +6,7 @@
 </p>
 
 <p align="center"><b>Sofortiger lokaler Speicher für Claude Code, Codex, Cursor, OpenCode, Gemini CLI (+50 weitere) — liest die Session-Logs, die bereits auf deiner Platte liegen.</b><br>
-Agent-übergreifender Handoff &middot; verschlüsselter SSH-Sync zwischen Rechnern &middot; <b>0</b> LLM-Aufrufe, <b>$0</b> API-Kosten &middot; SQLite FTS5 &middot; eine Go-Binary.</p>
+Agent-übergreifender Handoff &middot; verschlüsselter SSH-Sync zwischen Rechnern &middot; <b>0</b> LLM-Aufrufe, <b>$0</b> API-Kosten &middot; lokaler invertierter Index &middot; eine Go-Binary.</p>
 
 <!-- lang-switcher:start -->
 <p align="center"><a href="../../README.md">English</a> | <a href="README.zh.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a> | <a href="README.es.md">Español</a> | <a href="README.pt.md">Português</a> | <a href="README.fr.md">Français</a> | Deutsch | <a href="README.ru.md">Русский</a> | <a href="README.tr.md">Türkçe</a> | <a href="README.hi.md">हिन्दी</a></p>
@@ -218,7 +218,7 @@ Referenz: [CLI-Befehle](https://vshulcz.github.io/deja-vu/guide/commands.html) �
 
 | Tool | Argumente | Rückgabe |
 | --- | --- | --- |
-| `deja` | `mode`, `q`, `scope?`, `kind?`, `topic?`, `body?`, `harness?`, `project?`, `since?`, `limit?` | Modus-spezifische, größenbegrenzte Nutzlast. |
+| `deja` | `mode`, `q`, `scope?`, `kind?`, `topic?`, `body?`, `harness?`, `project?`, `since?`, `limit?`, `offset?` | Modus-spezifische, größenbegrenzte Nutzlast. |
 
 | Modus | `q` | Optionale Args | Rückgabe |
 | --- | --- | --- | --- |
@@ -449,4 +449,4 @@ Fehler bitte in [GitHub Issues](https://github.com/vshulcz/deja-vu/issues) melde
 
 MIT © [Vladislav Shulcz](https://github.com/vshulcz)
 
-<!-- source-sha256: 62ff784e4fa1d252 -->
+<!-- source-sha256: 630348a86fdfafea -->

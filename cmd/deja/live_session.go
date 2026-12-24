@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/vshulcz/deja-vu/internal/hookengine"
 	"github.com/vshulcz/deja-vu/internal/index"
 	"github.com/vshulcz/deja-vu/internal/model"
 	"github.com/vshulcz/deja-vu/internal/sources"
@@ -104,7 +105,7 @@ func endSessionLive(dir, id string) {
 // a bare session id, so for them it does not yet.
 func runHookSessionEnd(dir string, stdin io.Reader) {
 	var input precompactHookInput
-	_ = json.Unmarshal(readHookPayload(stdin, hookStdinWait), &input)
+	_ = json.Unmarshal(hookengine.ReadPayload(stdin, hookStdinWait), &input)
 	input.adopt()
 	endSessionLive(dir, input.SessionID)
 	refreshDigestAfterSession(dir, sessionEndProject(input))
@@ -151,7 +152,7 @@ func refreshDigestAfterSession(dir, cwd string) {
 // request's new _meta, and Kimi reads an empty one as allow.
 func runHookMCPCall(dir string, stdin io.Reader, _ io.Writer) {
 	var input precompactHookInput
-	_ = json.Unmarshal(readHookPayload(stdin, hookStdinWait), &input)
+	_ = json.Unmarshal(hookengine.ReadPayload(stdin, hookStdinWait), &input)
 	input.adopt()
 	markSessionLive(dir, input.SessionID)
 }
@@ -577,7 +578,7 @@ func withoutExcludedSessions(ss []model.Session, live map[string]bool) []model.S
 // whose transcript does not name it yet: the first records hold no forkedFrom
 // until the copy is written after the first tool result (#5128).
 func withClaudeForkMark(dir string, h model.Session) model.Session {
-	if h.Parent != "" || h.Kind != "" {
+	if h.Parent != "" || model.LineageKind(h.Kind) {
 		return h
 	}
 	if src := claudeForkMark(dir, h.ID); src != "" && src != h.ID {

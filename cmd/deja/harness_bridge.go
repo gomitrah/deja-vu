@@ -3,12 +3,14 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/vshulcz/deja-vu/internal/harness"
+	"github.com/vshulcz/deja-vu/internal/wiring"
 )
 
 func newCmdHarnessOps(openclaw bool) (*harness.Ops, *error, *[]byte) {
@@ -223,66 +225,19 @@ func runJSONMCPSpec(path, blockKey string, entry map[string]any, uninstall, open
 }
 
 func runJSONSpec(spec *harness.JSONMCPSpec, uninstall bool) (installResult, error) {
-	if spec == nil {
-		return installResult{}, errors.New("missing JSON MCP spec")
-	}
-	cp := *spec
-	if cp.Ops == nil {
-		ops, _, _ := newCmdHarnessOps(false)
-		cp.Ops = ops
-	}
-	if cp.EntryKey == "" {
-		cp.EntryKey = "deja"
-	}
-	if uninstall || skippingMCP {
-		ures, err := cp.Unwire()
-		if err != nil {
-			return installResult{}, err
-		}
-		if !uninstall && skippingMCP && ures.Action == harness.ActionUnchanged {
-			return installResult{}, nil
-		}
-		path := ures.Path
-		if path == "" {
-			path = cp.TargetPath()
-		}
-		note := ures.Note
-		if note == "" {
-			note = leftNamedDejaEntriesNote(ures.LeftKeys)
-		}
-		return installResult{
-			Path:   path,
-			Action: ures.Action,
-			Note:   note,
-		}, nil
-	}
-	wres, err := cp.Wire()
+	ops, _, _ := newCmdHarnessOps(false)
+	res, err := wiring.RunJSONSpec(spec, uninstall, skippingMCP, wiring.JSONMCPRunnerHooks{
+		Ops:          ops,
+		ReplacedNote: replacedEntryNote,
+	})
 	if err != nil {
 		return installResult{}, err
 	}
-	path := wres.Path
-	if path == "" {
-		path = cp.TargetPath()
-	}
-	note := wres.Note
-	if note == "" {
-		entry := wres.Entry
-		if entry == nil {
-			entry = cp.Entry
-		}
-		note = replacedEntryNote(wres.PrevEntry, entry)
-		if wres.PreservedDisabled {
-			if note != "" {
-				note += "; "
-			}
-			note += switchedOffNote
-		}
-		note = withOtherDejaNames(note, wres.LeftKeys)
-	}
 	return installResult{
-		Path:   path,
-		Action: wres.Action,
-		Note:   note,
+		Path:   res.Path,
+		Action: res.Action,
+		Note:   res.Note,
+		also:   res.Also,
 	}, nil
 }
 
@@ -531,22 +486,52 @@ func runYAMLSectionSpec(spec *harness.YAMLSectionSpec, uninstall bool) (installR
 }
 
 func runJSONHooksSpec(spec *harness.JSONHooksSpec, uninstall bool) (installResult, error) {
-	if spec.Ops == nil {
+	cp := *spec
+	if cp.Ops == nil {
 		ops, _, _ := newCmdHarnessOps(false)
-		spec.Ops = ops
+		cp.Ops = ops
 	}
 	if uninstall {
-		ures, err := spec.Unwire()
+		ures, err := cp.Unwire()
 		if err != nil {
 			return installResult{}, err
 		}
-		return installResult{Path: spec.Path, Action: ures.Action, Note: ures.Note}, nil
+		return installResult{Path: cp.Path, Action: ures.Action, Note: ures.Note}, nil
 	}
-	wres, err := spec.Wire()
+	var kept, skipped []harness.JSONHookRule
+	for _, r := range spec.Rules {
+		if isHookEventSkipped(r.Event) {
+			skipped = append(skipped, r)
+		} else {
+			kept = append(kept, r)
+		}
+	}
+	if len(skipped) > 0 {
+		cp.Rules = kept
+		if cp.Mode != harness.JSONHooksFlatList {
+			retired := make(map[string]string, len(spec.Retired)+len(skipped))
+			maps.Copy(retired, spec.Retired)
+			for _, r := range skipped {
+				retired[r.Event] = ""
+			}
+			cp.Retired = retired
+		}
+		if len(cp.Rules) == 0 {
+			if !fileExists(cp.Path) {
+				return installResult{Path: cp.Path, Action: harness.ActionUnchanged}, nil
+			}
+			ures, err := cp.Unwire()
+			if err != nil {
+				return installResult{}, err
+			}
+			return installResult{Path: cp.Path, Action: ures.Action, Note: ures.Note}, nil
+		}
+	}
+	wres, err := cp.Wire()
 	if err != nil {
 		return installResult{}, err
 	}
-	return installResult{Path: spec.Path, Action: wres.Action, Note: wres.Note}, nil
+	return installResult{Path: cp.Path, Action: wres.Action, Note: wres.Note}, nil
 }
 
 func runFileAssetSpec(spec *harness.FileAssetSpec, uninstall bool) (installResult, error) {

@@ -749,7 +749,7 @@ const switchedBatch = `{"harness":"claude","session_id":"p1","project":"alpha","
 func writeSwitchedBatch(t *testing.T, home string) string {
 	t.Helper()
 	// Every switch starts on, whatever the shell running the tests set.
-	for _, k := range []string{"DEJA_INDEX_TOOL_OUTPUT", "DEJA_INDEX_COMMANDS", "DEJA_INDEX_PATHS", "DEJA_INDEX_EDITS", "DEJA_INDEX_WRITES", "DEJA_INCLUDE_SUBAGENTS"} {
+	for _, k := range []string{"DEJA_INDEX_TOOL_OUTPUT", "DEJA_INDEX_COMMANDS", "DEJA_INDEX_PATHS", "DEJA_INDEX_EDITS", "DEJA_INDEX_WRITES", "DEJA_INCLUDE_SUBAGENTS", "DEJA_INCLUDE_HEADLESS"} {
 		t.Setenv(k, "")
 	}
 	batch := filepath.Join(home, "batch")
@@ -1048,7 +1048,11 @@ func TestRebuildPreservesImportedCookieRecordAndRedactionCounts(t *testing.T) {
 	if _, err = Import(dir, in); err != nil {
 		t.Fatal(err)
 	}
-	s1 := importedSessions(dir).sessions
+	imp1, err := importedSessions(dir)
+	if err != nil {
+		t.Fatalf("importedSessions: %v", err)
+	}
+	s1 := imp1.sessions
 	if len(s1) != 1 || len(s1[0].Messages) != 1 {
 		t.Fatalf("imported session missing: %#v", s1)
 	}
@@ -1057,7 +1061,11 @@ func TestRebuildPreservesImportedCookieRecordAndRedactionCounts(t *testing.T) {
 	if err = EnsureForSearch(dir, search.Options{Query: "ordinary-body-"}, true, nil); err != nil {
 		t.Fatal(err)
 	}
-	s2 := importedSessions(dir).sessions
+	imp2, err := importedSessions(dir)
+	if err != nil {
+		t.Fatalf("importedSessions after rebuild: %v", err)
+	}
+	s2 := imp2.sessions
 	if len(s2) != 1 || len(s2[0].Messages) != 1 {
 		t.Fatalf("session lost on rebuild: %#v", s2)
 	}
@@ -1284,5 +1292,82 @@ func TestImportedSessionIsCountedLikeALocalOne(t *testing.T) {
 	if there.Counted != here.Counted {
 		t.Errorf("imported counted=%d, local counted=%d — the corpus size disagrees across the sync",
 			there.Counted, here.Counted)
+	}
+}
+
+func TestImportDayBucketForgetAndUnforget(t *testing.T) {
+	for _, branch := range []string{"", "main"} {
+		t.Run("branch="+branch, func(t *testing.T) { testDayBucketForgetAndUnforget(t, branch) })
+	}
+}
+
+func testDayBucketForgetAndUnforget(t *testing.T, branch string) {
+	t.Helper()
+	tmp := t.TempDir()
+	setHome(t, filepath.Join(tmp, "home"))
+	t.Setenv("USERPROFILE", filepath.Join(tmp, "home"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	t.Setenv("DEJA_CLAUDE_ROOT", filepath.Join(tmp, "claude"))
+	t.Setenv("DEJA_NOTES_FILE", filepath.Join(tmp, "notes.jsonl"))
+
+	ts := time.Date(2026, 7, 20, 10, 0, 0, 0, time.UTC)
+	note := SyncRecord{
+		Harness:   "deja",
+		SessionID: "deja-2026-07-20",
+		Project:   "work/app",
+		Role:      "user",
+		Text:      "recover this imported day note after unforget",
+		Branch:    branch,
+		Time:      ts,
+	}
+	batch := filepath.Join(tmp, "batch")
+	if mkdirErr := os.MkdirAll(batch, 0o755); mkdirErr != nil {
+		t.Fatal(mkdirErr)
+	}
+	b, err := json.Marshal(note)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if werr := os.WriteFile(filepath.Join(batch, "deja-sync.jsonl"), append(b, '\n'), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	dir := filepath.Join(tmp, "index.db")
+	if eerr := Ensure(dir, "", true, nil); eerr != nil {
+		t.Fatal(eerr)
+	}
+	if n, ierr := Import(dir, batch); ierr != nil || n != 1 {
+		t.Fatalf("first import: n=%d err=%v, want 1, nil", n, ierr)
+	}
+	impID := ImportedSessionID("deja", "deja-2026-07-20")
+	if _, ferr := Forget(dir, ForgetOptions{Session: "deja:" + impID}); ferr != nil {
+		t.Fatalf("Forget: %v", ferr)
+	}
+	// Re-import while forgotten must report forgottenSkipped == 1 even under a shifted day bucket.
+	shifted := note
+	shifted.SessionID = "deja-2026-07-21"
+	shiftedBatch := filepath.Join(tmp, "shifted")
+	if mkdirErr := os.MkdirAll(shiftedBatch, 0o755); mkdirErr != nil {
+		t.Fatal(mkdirErr)
+	}
+	sb, err := json.Marshal(shifted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if werr := os.WriteFile(filepath.Join(shiftedBatch, "deja-sync.jsonl"), append(sb, '\n'), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	if n, ierr := Import(dir, shiftedBatch); ierr != nil || n != 0 || ImportSkippedForgotten() != 1 {
+		t.Fatalf("shifted import while forgotten: n=%d err=%v forgotten=%d, want 0, nil, 1", n, ierr, ImportSkippedForgotten())
+	}
+	if lifted, uerr := Unforget(dir, "deja:"+impID, nil); uerr != nil || lifted == 0 {
+		t.Fatalf("Unforget: lifted=%d err=%v", lifted, uerr)
+	}
+	// Re-import after Unforget must recover the note despite the stale ImportedRecords ledger.
+	if n, ierr := Import(dir, batch); ierr != nil || n != 1 {
+		t.Fatalf("re-import after Unforget: n=%d err=%v, want 1, nil", n, ierr)
+	}
+	// A subsequent import under the shifted day bucket must dedupe against the live imported note.
+	if n, ierr := Import(dir, shiftedBatch); ierr != nil || n != 0 || ImportSkippedForgotten() != 0 {
+		t.Fatalf("shifted idempotent import: n=%d err=%v forgotten=%d, want 0, nil, 0", n, ierr, ImportSkippedForgotten())
 	}
 }

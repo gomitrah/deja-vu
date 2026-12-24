@@ -250,11 +250,12 @@ output. Do not use it with histories that contain secrets.
 ## Non-goals and trust assumptions
 
 - By default, deja stores the index and usage sidecars in plaintext inheriting
-  filesystem permissions. With Vault mode enabled (`deja init --encrypt`, `deja
-  lock`, `deja unlock`), deja encrypts index shards, vector caches, SQLite
+  filesystem permissions. With Vault mode enabled (`deja init --encrypted`,
+  `deja lock`, `deja unlock`), deja encrypts index shards, vector caches, SQLite
   evidence, and live working sidecars with AES-256-GCM using keys derived via
   PBKDF2-HMAC-SHA256 and HKDF-SHA256, optionally caches the DEK in the OS
-  keyring while unlocked, and seals state into `.vault.enc` while locked. Raw
+  keyring while unlocked, and seals state into `<index dir>.vault`
+  (`~/.cache/deja/index.db.vault` by default) while locked. Raw
   session transcripts managed by external coding tools remain outside deja's
   encryption.
 - Policy rules scope what deja surfaces across clients, but local processes
@@ -376,7 +377,7 @@ only when all three activations allow it.
 `ignore` lists shell globs matched against a session's path and project; a
 match stays out of recall. With no `ignore` key the default is
 `*/.claude/jobs/*`, a background agent's own scratch tree; writing the key
-replaces that default. Operational flags also live in `policy.json` so hooks
+replaces that default, and `"ignore": []` ignores nothing. Operational flags also live in `policy.json` so hooks
 started without the user's shell environment see them: `"auto_index": false`
 (same as `DEJA_NO_AUTO_INDEX=1`) stops automatic index updates, `"search_only":
 true` (same as `DEJA_SEARCH_ONLY=1`) skips mining fixes, commands and

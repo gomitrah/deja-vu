@@ -26,6 +26,7 @@ type importer struct {
 	// kept (#5425).
 	offRoles     map[string]bool
 	subagentsOff bool
+	headlessOff  bool
 	// So do the other two rules that keep work out of this machine's memory:
 	// a store it does not read, and a tree it does not recall from (#5435).
 	offHarnesses map[string]bool
@@ -45,9 +46,11 @@ type importer struct {
 	// back as a second, "imported" copy of every session and note it had
 	// (#987). Recognised by content, so a peer's genuinely new lines in a
 	// session this machine also holds still land.
-	localContent       map[string]bool
-	localSessions      map[string]bool
-	localContentLoaded bool
+	localContent              map[string]bool
+	localSessions             map[string]bool
+	localContentLoaded        bool
+	importedNoteContent       map[string]bool
+	importedNoteContentLoaded bool
 
 	added             int
 	ownSkipped        int
@@ -69,6 +72,7 @@ func newImporter(dir string) *importer {
 	imp.ex = sources.NewExcluder()
 	imp.offRoles = sources.SwitchedOffRoles()
 	imp.subagentsOff = sources.SubagentsOff()
+	imp.headlessOff = sources.HeadlessOff()
 	imp.offHarnesses = sources.ExcludedHarnesses()
 	imp.pol = policy.Load()
 	imp.recsByKey = map[string][]Record{}
@@ -78,6 +82,7 @@ func newImporter(dir string) *importer {
 	imp.batchDedupe = map[string]bool{}
 	imp.localContent = map[string]bool{}
 	imp.localSessions = map[string]bool{}
+	imp.importedNoteContent = map[string]bool{}
 	return imp
 }
 
@@ -93,6 +98,32 @@ func (imp *importer) loadLocalContent() {
 			continue
 		}
 		imp.localContent[recordContentKey(meta.Harness, meta.ID, r.Record.Role, r.Record.Time, recordContentHash(r.Record.Text, r.Record.Branch))] = true
+	}
+}
+
+// loadImportedNoteContent reads content keys for live imported day-bucket
+// notes once, so a stale ImportedRecords entry does not block re-import after
+// Unforget while timezone-shifted duplicates still drop.
+func (imp *importer) loadImportedNoteContent() {
+	if imp.importedNoteContentLoaded {
+		return
+	}
+	imp.importedNoteContentLoaded = true
+	for _, r := range readRecordsForForget(imp.dir) {
+		meta, ok := imp.m.Sessions[r.Record.Key]
+		if !ok || meta.OrigID == "" || meta.Harness != "deja" || !strings.HasPrefix(meta.OrigID, "deja-20") {
+			continue
+		}
+		key := dayBucketKey(SyncRecord{
+			Harness:   "deja",
+			SessionID: meta.OrigID,
+			Project:   strings.TrimPrefix(meta.Project, importedProjectPrefix),
+			Role:      r.Record.Role,
+			Time:      r.Record.Time,
+		}, recordContentHash(r.Record.Text, r.Record.Branch))
+		if key != "" {
+			imp.importedNoteContent[key] = true
+		}
 	}
 }
 
@@ -166,10 +197,20 @@ func (imp *importer) readFile(p string) error {
 	return nil
 }
 
+func (imp *importer) isDeadIdentity(harness, origID, importID, parent string) bool {
+	if imp.dead[model.SessionKey(harness, importID)] || imp.dead[model.SessionKey(harness, origID)] {
+		return true
+	}
+	if parent != "" && (imp.dead[model.SessionKey(harness, ImportedSessionID(harness, parent))] || imp.dead[model.SessionKey(harness, parent)]) {
+		return true
+	}
+	return false
+}
+
 // add takes one record of a batch file into the import, unless a rule drops it.
 func (imp *importer) add(sr SyncRecord, file *importFile) error {
-	origID := sr.SessionID
-	if sr.Harness == "" || origID == "" {
+	rawOrigID := sr.SessionID
+	if sr.Harness == "" || rawOrigID == "" {
 		// No session to attribute it to. Count it so the summary does not
 		// call a partial transfer complete (#1118).
 		imp.incompleteSkipped++
@@ -190,6 +231,28 @@ func (imp *importer) add(sr SyncRecord, file *importFile) error {
 		}
 		return nil
 	}
+	// Check tombstones against the raw identity before sanitizing so sessions
+	// forgotten before upgrade remain forgotten.
+	rawImportID := ImportedSessionID(sr.Harness, rawOrigID)
+	rawParent := string(sr.Parent)
+	if imp.isDeadIdentity(sr.Harness, rawOrigID, rawImportID, rawParent) {
+		imp.forgottenSkipped++
+		return nil
+	}
+	var metaCounts redact.Counts
+	origID, c := redactIdentityValue(rawOrigID)
+	metaCounts = mergeRedactionCounts(metaCounts, c)
+	sr.SessionID = origID
+	if rawParent != "" {
+		parent, pc := redactIdentityValue(rawParent)
+		metaCounts = mergeRedactionCounts(metaCounts, pc)
+		sr.Parent = syncName(parent)
+	}
+	if sr.Project != "" {
+		proj, prc := redactProjectValue(sr.Project)
+		metaCounts = mergeRedactionCounts(metaCounts, prc)
+		sr.Project = proj
+	}
 	importID := ImportedSessionID(sr.Harness, origID)
 	text, branch, cnt, dedupe, ok := imp.admit(sr, origID, importID)
 	if !ok {
@@ -200,6 +263,7 @@ func (imp *importer) add(sr SyncRecord, file *importFile) error {
 	// import path redacted the text but threw the count away, so
 	// `stats --redaction` under-reported protection on an imported
 	// store (measured: two secrets redacted, total said one).
+	cnt = mergeRedactionCounts(cnt, metaCounts)
 	if n := cnt.Total(); n > 0 {
 		file.redacted += n
 		for rule, c := range cnt {
@@ -226,7 +290,7 @@ func (imp *importer) add(sr SyncRecord, file *importFile) error {
 // the text and branch as stored here and the record's dedupe key, or ok false
 // to drop it.
 func (imp *importer) admit(sr SyncRecord, origID, importID string) (text, branch string, cnt redact.Counts, dedupe string, ok bool) {
-	m, dead := imp.m, imp.dead
+	m := imp.m
 	// Forgetting is primary data, not cache: a tombstoned session
 	// must stay dead even when the peer still holds the batch and
 	// this index was wiped and rebuilt.
@@ -240,11 +304,7 @@ func (imp *importer) admit(sr SyncRecord, origID, importID string) (text, branch
 	// case — the same batch handed over twice. Both drop the record;
 	// only this one knows why, and behind the ledger the import went
 	// silent exactly when the peer re-sent what you forgot (#980).
-	if dead[model.SessionKey(sr.Harness, importID)] || dead[model.SessionKey(sr.Harness, origID)] {
-		imp.forgottenSkipped++
-		return "", "", nil, "", false
-	}
-	if parent := string(sr.Parent); parent != "" && (dead[model.SessionKey(sr.Harness, ImportedSessionID(sr.Harness, parent))] || dead[model.SessionKey(sr.Harness, parent)]) {
+	if imp.isDeadIdentity(sr.Harness, origID, importID, string(sr.Parent)) {
 		imp.forgottenSkipped++
 		return "", "", nil, "", false
 	}
@@ -292,15 +352,23 @@ func (imp *importer) admit(sr SyncRecord, origID, importID string) (text, branch
 	}
 	if bucket := dayBucketKey(sr, contentHash); bucket != "" {
 		sentBucket := dayBucketKey(sr, rawHash)
-		if imp.batchDedupe[bucket] || imp.batchDedupe[sentBucket] || m.ImportedRecords[bucket] || m.ImportedRecords[sentBucket] {
-			return "", "", nil, "", false
-		}
 		// Forgotten as text: the sending machine renders the day its
 		// own way, so a note this machine dropped arrives under a
-		// bucket id no tombstone here has ever named (#985).
+		// bucket id no tombstone here has ever named (#985). Check
+		// ahead of the dedupe ledger so a forgotten note is counted
+		// rather than dropped silently.
 		if imp.deadContent[bucket] || imp.deadContent[sentBucket] {
 			imp.forgottenSkipped++
 			return "", "", nil, "", false
+		}
+		if imp.batchDedupe[bucket] || imp.batchDedupe[sentBucket] {
+			return "", "", nil, "", false
+		}
+		if m.ImportedRecords[bucket] || m.ImportedRecords[sentBucket] {
+			imp.loadImportedNoteContent()
+			if imp.importedNoteContent[bucket] || imp.importedNoteContent[sentBucket] {
+				return "", "", nil, "", false
+			}
 		}
 		dedupe, sent = bucket, sentBucket
 	}
@@ -339,7 +407,8 @@ func (imp *importer) admit(sr SyncRecord, origID, importID string) (text, branch
 		return "", "", nil, "", false
 	}
 	spawned := model.SpawnedKind(string(sr.Kind)) || sr.Parent != ""
-	if imp.offRoles[sr.Role] || (spawned && imp.subagentsOff) {
+	headless := model.HeadlessKind(string(sr.Kind))
+	if imp.offRoles[sr.Role] || (spawned && imp.subagentsOff) || (headless && imp.headlessOff) {
 		imp.switchedSkipped++
 		return "", "", nil, "", false
 	}
@@ -352,10 +421,16 @@ func (imp *importer) sessionMeta(sr SyncRecord, key, importID, origID, text stri
 	if meta.ID == "" {
 		meta = SessionMeta{ID: importID, Harness: sr.Harness, Project: importedProjectPrefix + sr.Project, Path: syncImportPath, OrigID: origID, From: string(sr.Origin)}
 	}
-	if model.SpawnedKind(string(sr.Kind)) {
-		meta.Kind = string(sr.Kind)
-	} else if sr.Parent != "" {
-		meta.Kind = "sidechain" // a run in its parent's log, from a build that sends no kind
+	switch {
+	case model.SpawnedKind(string(sr.Kind)):
+		meta.Kind = mergeKind(meta.Kind, string(sr.Kind))
+	case sr.Parent != "":
+		meta.Kind = mergeKind(meta.Kind, model.KindSidechain) // a run in its parent's log, from a build that sends no kind
+	case model.HeadlessKind(string(sr.Kind)):
+		meta.Kind = mergeKind(meta.Kind, string(sr.Kind))
+	}
+	if sr.Parent != "" {
+		meta.Parent = ImportedSessionID(sr.Harness, string(sr.Parent))
 	}
 	if meta.Started.IsZero() || (!sr.Time.IsZero() && sr.Time.Before(meta.Started)) {
 		meta.Started = sr.Time

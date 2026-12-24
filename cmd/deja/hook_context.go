@@ -94,18 +94,7 @@ const hookStdinWait = hookengine.DefaultStdinWait
 // stdin hangs the whole session start — the harness then disables the hook
 // and the user just sees memory quietly stop working.
 func readHookStdin() []byte {
-	return readHookPayload(os.Stdin, hookStdinWait) // os.Stdin read here: tests swap the global
-}
-
-// readHookPayload reads at most 1MB from r and gives up after wait, keeping
-// whatever arrived by then.
-func readHookPayload(r io.Reader, wait time.Duration) []byte {
-	return hookengine.ReadPayload(r, wait)
-}
-
-// readBounded is readHookPayload with a say in when to stop.
-func readBounded(r io.Reader, wait time.Duration, stopAtValue bool) []byte {
-	return hookengine.ReadBounded(r, wait, stopAtValue)
+	return hookengine.ReadPayload(os.Stdin, hookStdinWait) // os.Stdin read here: tests swap the global
 }
 
 func cmdHookPrecompact(dir string, rest []string) error {
@@ -378,7 +367,7 @@ func receiptLine(base string, reused reusedMemory, svc string) string {
 		// Under a dozen columns the title is an ellipsis and two letters,
 		// which names nothing.
 		if room >= 12 {
-			line += " · most re-used: " + quoteWithin(trimBriefTitleTo(reused.Title, 1<<20), min(room, 34)) + tail
+			line += " · most re-used: " + quoteWithin(trimBriefTitleTo(reused.Title, 256), min(room, 34)) + tail
 		}
 	}
 	return fitNote(line, svc)
@@ -391,7 +380,7 @@ func quoteWithin(s string, width int) string {
 	if termwidth.Columns(q) <= width {
 		return q
 	}
-	for n := termwidth.Columns(s) - 1; n > 0; n-- {
+	for n := min(termwidth.Columns(s)-1, width); n > 0; n-- {
 		q = strconv.Quote(strings.TrimSpace(termwidth.Cut(s, n)) + "…")
 		if termwidth.Columns(q) <= width {
 			return q
@@ -601,7 +590,7 @@ func readHookPayloadFrom(stdin io.Reader) []byte {
 	if stdin == nil || stdin == os.Stdin {
 		return readHookStdin()
 	}
-	return readHookPayload(stdin, hookStdinWait)
+	return hookengine.ReadPayload(stdin, hookStdinWait)
 }
 
 func runHookContextWith(dir string, stdin io.Reader, stdout io.Writer, plain, once bool) error {
@@ -735,6 +724,9 @@ func runHookContextWith(dir string, stdin io.Reader, stdout io.Writer, plain, on
 	if input.Once {
 		seenSnap := seenTx.Load()
 		if seenSnap.Injected(onceDigestKey(input.SessionID))[onceDigestMarker] {
+			return nil
+		}
+		if strings.TrimSpace(dir) != "" && !seenTx.Owned() {
 			return nil
 		}
 		if strings.TrimSpace(input.SessionID) != "" {

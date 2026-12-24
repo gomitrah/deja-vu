@@ -10,7 +10,7 @@
 
 ![deja-vu デモ](https://raw.githubusercontent.com/vshulcz/deja-vu/main/assets/demo.gif)
 
-> [Magpie](https://github.com/yetone/magpie) を通るリクエストに対し、同じマシン上の他 52 種類のコーディングエージェント（Claude Code、Codex、Cursor、Gemini CLI、OpenClaw、Hermes など）が保存した履歴記憶を自動補完します。
+> [Magpie](https://github.com/yetone/magpie) を通るリクエストに対し、同じマシン上の他 54 種類のコーディングエージェント（Claude Code、Codex、Cursor、Gemini CLI、OpenClaw、Hermes など）が保存した履歴記憶を自動補完します。
 
 OpenAI（`chat`・`responses`）・Anthropic（`anthropic`）・Gemini（`gemini`）の各ゲートウェイプロトコルに対応し、単一 Go バイナリの `deja` がローカル BM25 検索を実行します。追加の LLM や埋め込みモデルは不要です（`DEJA_OFFLINE=1` で日次バージョン確認も停止可能）。
 
@@ -20,7 +20,7 @@ OpenAI（`chat`・`responses`）・Anthropic（`anthropic`）・Gemini（`gemini
 magpie plugin add @vshulcz/magpie-deja
 ```
 
-実行環境に `deja` バイナリ（`@vshulcz/deja-vu`、`brew install deja-vu`、または `install.sh`）と `deja index` で作成されたローカルインデックスが必要です。53 エージェントすべてに MCP ツール（`recall`、`fix`、`blame`、`how`、`orient`、`context`、`remember`、`handoff`）を導入する場合：
+実行環境に `deja` バイナリ（`@vshulcz/deja-vu`、`brew install deja-vu`、または `install.sh`）と `deja index` で作成されたローカルインデックスが必要です。55 エージェントすべてに MCP ツール（`recall`、`fix`、`blame`、`how`、`orient`、`context`、`remember`、`handoff`）を導入する場合：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/vshulcz/deja-vu/main/install.sh | sh && deja install --auto
@@ -40,7 +40,8 @@ curl -fsSL https://raw.githubusercontent.com/vshulcz/deja-vu/main/install.sh | s
 
 | オプション | 既定値 | 説明 |
 |---|---|---|
-| `requestTimeoutMs` | `800` | `deja` 呼び出しのタイムアウト（`50`–`5000` ms） |
+| `gatewayTimeoutMs` | `2000` | Magpie ゲートウェイ側の hook タイムアウト（`100`–`30000` ms）。`requestTimeoutMs` をこの予算内に収め、「gateway request hook failed or timed out」による中断を防ぎます |
+| `requestTimeoutMs` | `800` | `deja` 呼び出しのタイムアウト（`50`–`5000` ms、`gatewayTimeoutMs` − `150` 以下に制限） |
 | `maxBytes` | `4000` | 注入するコンテキストの上限サイズ（`256`–`32768` bytes） |
 | `recallRemote` | `false` | ローカル起点以外のリクエストでも記憶を呼び出すか |
 | `allowUnscoped` | `false` | `ctx.cwd` 不在時に全体検索を許可するか |
@@ -52,7 +53,7 @@ curl -fsSL https://raw.githubusercontent.com/vshulcz/deja-vu/main/install.sh | s
 
 | 再現率 | トークン消費 | インデックス & 検索速度 |
 |---|---|---|
-| LongMemEval-S で **97.2% R@5**（470 問で 88.9% hit@1） | **トークン 58% 削減**（同一リポジトリの反復作業） | 19,195 セッションを **13.6 秒**でインデックス / 53 種のエージェント横断で **0.7 ms** 検索 |
+| LongMemEval-S で **97.2% R@5**（470 問で 88.9% hit@1） | **トークン 58% 削減**（同一リポジトリの反復作業） | 19,195 セッションを **13.6 秒**でインデックス / 55 種のエージェント横断で **0.7 ms** 検索 |
 
 ## リポジトリメモリとエージェント間の引き継ぎ
 
@@ -64,4 +65,4 @@ curl -fsSL https://raw.githubusercontent.com/vshulcz/deja-vu/main/install.sh | s
 
 [deja-vu](https://github.com/vshulcz/deja-vu) の一部です。MIT。
 
-<!-- source-sha256: ab10cfde331cc5ca -->
+<!-- source-sha256: 1ae94794a758798b -->

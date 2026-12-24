@@ -18,6 +18,7 @@ import (
 
 	"github.com/vshulcz/deja-vu/internal/model"
 	"github.com/vshulcz/deja-vu/internal/ospaths"
+	"github.com/vshulcz/deja-vu/internal/sources/ingestio"
 )
 
 // Cursor keeps IDE chats in per-user SQLite key-value stores (state.vscdb,
@@ -97,7 +98,7 @@ func CursorTranscripts() []string {
 		if err != nil || !isRegularWalkEntry(d) {
 			return nil //nolint:nilerr // the walk goes past entries it cannot read
 		}
-		if !strings.EqualFold(filepath.Ext(p), ".jsonl") {
+		if !ingestio.HasExt(p, ".jsonl") {
 			return nil
 		}
 		// A subagent's run comes in as its task, its answer and what it changed,
@@ -221,7 +222,11 @@ func ParseCursorDBDelta(db string, t time.Time, cursor string) ([]model.Session,
 func parseCursorDBDelta(db string, t time.Time, cursor string) ([]model.Session, string, error) {
 	prev, nextCursor, canDelta := prepareSQLiteDelta(db, cursor, cursorDBTables)
 	if !canDelta || t.IsZero() {
-		ss, err := parseCursorDBRaw(db, t)
+		since := t
+		if cursor != "" {
+			since = time.Time{}
+		}
+		ss, err := parseCursorDBRaw(db, since)
 		return ss, nextCursor, err
 	}
 	prevMax := prev.Tables["cursorDiskKV"].MaxRowID
@@ -554,25 +559,26 @@ func cursorQuery(db, q string) ([]map[string]any, error) {
 	// what it escapes — see sqliteRows. A bubble's text is a chat turn.
 	cmd, stopRead := sqliteReadCmd(db, q)
 	defer stopRead()
-	b, err := cmd.Output()
+	dec, err := sqliteRows(cmd)
 	if err != nil {
-		if strings.Contains(q, "cursorDiskKV") && CursorDBMissingDiskKV(db) {
-			return nil, errNoCursorDiskKV
-		}
-		return nil, fmt.Errorf("cursor sqlite: %w", err)
-	}
-	if len(b) == 0 {
-		return nil, nil
+		return nil, err
 	}
 	var rows []map[string]any
-	dec := json.NewDecoder(strings.NewReader(string(b)))
-	dec.UseNumber()
 	for dec.More() {
 		var r map[string]any
 		if err := sqliteDecodeRow(dec, &r); err != nil {
-			return nil, err
+			return nil, sqliteRowError(cmd, err)
 		}
 		rows = append(rows, r)
+	}
+	if _, err := dec.Token(); err != nil && err != io.EOF {
+		return nil, sqliteRowError(cmd, err)
+	}
+	if err := cmd.Wait(); err != nil {
+		if len(rows) == 0 && strings.Contains(q, "cursorDiskKV") && CursorDBMissingDiskKV(db) {
+			return nil, errNoCursorDiskKV
+		}
+		return nil, fmt.Errorf("cursor sqlite: %w", err)
 	}
 	return rows, nil
 }
@@ -623,7 +629,7 @@ func ParseCursorTranscript(path string) ([]model.Session, error) {
 
 // ParseCursorTranscriptFromOffset reads a Cursor CLI agent transcript from offset on.
 func ParseCursorTranscriptFromOffset(path string, offset int64) ([]model.Session, error) {
-	id := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+	id := ingestio.TrimExt(filepath.Base(path), ".jsonl")
 	s := model.Session{Harness: "cursor", ID: id, Project: cursorTranscriptProject(path), Path: path}
 	// cursor-agent writes a subagent's run to
 	// agent-transcripts/<parent>/subagents/<child>.jsonl, and the path is the

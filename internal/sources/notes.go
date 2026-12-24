@@ -5,6 +5,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"hash/fnv"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,6 +19,7 @@ import (
 
 	"github.com/vshulcz/deja-vu/internal/model"
 	"github.com/vshulcz/deja-vu/internal/ospaths"
+	"github.com/vshulcz/deja-vu/internal/vault"
 )
 
 type note struct {
@@ -60,9 +64,13 @@ func NotesFile() string {
 	return filepath.Join(Home(), ".local", "share", "deja", "notes.jsonl")
 }
 
-// NotesFiles lists the personal notes file.
+// NotesFiles lists the personal notes file when it is a regular file.
 func NotesFiles() []string {
-	return []string{NotesFile()}
+	p := NotesFile()
+	if !isRegularFile(p) {
+		return nil
+	}
+	return []string{p}
 }
 
 // IsNotesFile reports whether path is the personal notes file.
@@ -204,12 +212,17 @@ func AppendNoteTagged(project, text string, tags []string, now time.Time) error 
 		return errors.New("text required")
 	}
 	path := NotesFile()
+	if mkErr := os.MkdirAll(filepath.Dir(path), 0o700); mkErr != nil {
+		return mkErr
+	}
+	unlock, lockErr := vault.LockNotesFile(path)
+	if lockErr != nil {
+		return lockErr
+	}
+	defer unlock()
 	dek, err := personalNotesDEK(path)
 	if err != nil {
 		return err
-	}
-	if mkErr := os.MkdirAll(filepath.Dir(path), 0o700); mkErr != nil {
-		return mkErr
 	}
 	if noteAlreadyStored(path, project, strings.TrimSpace(text)) {
 		return ErrNoteExists
@@ -221,26 +234,33 @@ func AppendNoteTagged(project, text string, tags []string, now time.Time) error 
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
 	if err = f.Chmod(0o600); err != nil && runtime.GOOS != "windows" {
+		_ = f.Close()
 		return err
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
 	if padErr := padTrailingNewline(f); padErr != nil {
+		_ = f.Close()
 		return padErr
 	}
 	raw, err := json.Marshal(note{TS: now.UTC().Format(time.RFC3339Nano), Project: project, Text: text, Tags: NormalizeTags(tags)})
 	if err != nil {
+		_ = f.Close()
 		return err
 	}
 	line, err := sealPersonalNoteLine(dek, raw)
 	if err != nil {
+		_ = f.Close()
 		return err
 	}
-	_, err = f.Write(line)
-	return err
+	_, writeErr := f.Write(line)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
 }
 
 // padTrailingNewline writes a newline into the append handle f when the file's
@@ -306,7 +326,12 @@ func noteIDProject(project string) string {
 	}
 	out := strings.Trim(b.String(), "-.")
 	if out == "" {
-		return "notes"
+		out = "notes"
+	}
+	if project != "" && out != project {
+		h := fnv.New32a()
+		_, _ = h.Write([]byte(project))
+		return fmt.Sprintf("%s-%08x", out, h.Sum32())
 	}
 	return out
 }
@@ -338,8 +363,93 @@ func FormatTopicTag(topic string) string {
 	return "topic:" + key
 }
 
+func scanNotesRange(path string, start, end int64, fn func(map[string]any)) error {
+	dek, err := personalNotesDEK(path)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if start > 0 {
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			return err
+		}
+	}
+	src := boundedFrom(path, f, start)
+	if end >= 0 {
+		src = io.LimitReader(src, max(end-start, 0))
+	}
+	return scanJSONLReader(path, newVaultLineReader(src, dek, len(dek) == 0 && path == NotesFile()), fn)
+}
+
+func notesResumes(path string, offset int64) bool {
+	if offset <= 0 {
+		return true
+	}
+	tailTopics := map[string]bool{}
+	err := scanNotesRange(path, offset, -1, func(m map[string]any) {
+		if kind, _ := m["kind"].(string); kind == "promoted" {
+			return
+		}
+		tags := noteTopicTags(m)
+		if len(tags) == 0 {
+			return
+		}
+		project, _ := m["project"].(string)
+		project = strings.TrimSpace(project)
+		if project == "" {
+			project = "notes"
+		}
+		for _, tag := range tags {
+			tailTopics[project+"\x00"+tag] = true
+		}
+	})
+	if err != nil {
+		return false
+	}
+	if len(tailTopics) == 0 {
+		return true
+	}
+	conflict := false
+	err = scanNotesRange(path, 0, offset, func(m map[string]any) {
+		if conflict {
+			return
+		}
+		if kind, _ := m["kind"].(string); kind == "promoted" {
+			return
+		}
+		tags := noteTopicTags(m)
+		if len(tags) == 0 {
+			return
+		}
+		project, _ := m["project"].(string)
+		project = strings.TrimSpace(project)
+		if project == "" {
+			project = "notes"
+		}
+		for _, tag := range tags {
+			if tailTopics[project+"\x00"+tag] {
+				conflict = true
+				return
+			}
+		}
+	})
+	if err != nil {
+		return false
+	}
+	return !conflict
+}
+
 // ParseNotesFileFromOffset reads a notes file from offset on, one session per project and day.
 func ParseNotesFileFromOffset(path string, offset int64) ([]model.Session, error) {
+	if fi, err := os.Lstat(path); err != nil {
+		return nil, err
+	} else if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("notes: %s is not a regular file", path)
+	}
 	type topicRef struct {
 		sessKey string
 		msgIdx  int
@@ -420,6 +530,39 @@ func ParseNotesFileFromOffset(path string, offset int64) ([]model.Session, error
 	if err != nil {
 		return nil, err
 	}
+	if offset > 0 && len(latestTopic) > 0 {
+		prefixLatest := map[string]time.Time{}
+		_ = scanNotesRange(path, 0, offset, func(m map[string]any) {
+			if kind, _ := m["kind"].(string); kind == "promoted" {
+				return
+			}
+			ts, _ := m["ts"].(string)
+			t, parseErr := time.Parse(time.RFC3339Nano, ts)
+			if parseErr != nil {
+				return
+			}
+			text, _ := m["text"].(string)
+			if strings.TrimSpace(text) == "" {
+				return
+			}
+			project, _ := m["project"].(string)
+			project = strings.TrimSpace(project)
+			if project == "" {
+				project = "notes"
+			}
+			for _, topicTag := range noteTopicTags(m) {
+				tk := project + "\x00" + topicTag
+				if prev, ok := prefixLatest[tk]; !ok || t.After(prev) {
+					prefixLatest[tk] = t
+				}
+			}
+		})
+		for tk, ref := range latestTopic {
+			if prevTS, ok := prefixLatest[tk]; ok && ref.ts.Before(prevTS) {
+				markRemoved(ref.sessKey, ref.msgIdx)
+			}
+		}
+	}
 	out := make([]model.Session, 0, len(byDay))
 	for key, s := range byDay {
 		if drop := removed[key]; len(drop) > 0 {
@@ -454,11 +597,11 @@ func noteTopicTags(m map[string]any) []string {
 	var out []string
 	for _, tAny := range raw {
 		t, ok := tAny.(string)
-		if !ok {
+		if !ok || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(t)), "topic:") {
 			continue
 		}
-		if strings.HasPrefix(t, "topic:") && len(t) > len("topic:") {
-			out = append(out, t)
+		if norm := FormatTopicTag(t); norm != "" {
+			out = append(out, norm)
 		}
 	}
 	return out

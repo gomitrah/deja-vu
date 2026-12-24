@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/vshulcz/deja-vu/internal/model"
+	"github.com/vshulcz/deja-vu/internal/sources/ingestio"
 )
 
 // HermesHome is the Hermes root: profiles, plugins and config.yaml live here.
@@ -149,7 +150,11 @@ func ParseHermesDBDelta(db string, t time.Time, cursor string) ([]model.Session,
 	specs := hermesCursorSpecs(db)
 	prev, nextCursor, canDelta := prepareSQLiteDelta(db, cursor, specs)
 	if !canDelta || t.IsZero() {
-		ss, err := ParseHermesDBSince(db, t)
+		since := t
+		if cursor != "" {
+			since = time.Time{}
+		}
+		ss, err := ParseHermesDBSince(db, since)
 		if err != nil {
 			return nil, "", err
 		}
@@ -726,7 +731,8 @@ func HermesResumeProfile(db string) (name string, dir bool) {
 	if err != nil {
 		return "", false
 	}
-	if active := strings.TrimSpace(strings.TrimPrefix(string(b), "\ufeff")); active != "" && active != "default" {
+	trimmed, _ := ingestio.StripUTF8BOM(b)
+	if active := strings.TrimSpace(string(trimmed)); active != "" && active != "default" {
 		return "default", false
 	}
 	return "", false

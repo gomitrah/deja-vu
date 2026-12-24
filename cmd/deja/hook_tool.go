@@ -197,7 +197,7 @@ func dedupeFact(line string) string {
 }
 
 func runHookToolMode(dir string, stdin io.Reader, stdout io.Writer, shape hookToolShape) error {
-	raw := readHookPayload(stdin, hookStdinWait)
+	raw := hookengine.ReadPayload(stdin, hookStdinWait)
 	var input toolHookInput
 	_ = json.NewDecoder(bytes.NewReader(raw)).Decode(&input)
 	input.adopt()
@@ -228,8 +228,14 @@ func runHookToolMode(dir string, stdin io.Reader, stdout io.Writer, shape hookTo
 		event = "PostToolUse"
 	}
 	if isDejaMCPToolCall(input.ToolName) {
-		releaseSeenLock, _ := holdHookseenLock(dir)
-		staged := popStagedMCPToolResult(dir, raw)
+		if !postToolEvent(input.HookEventName) {
+			return nil
+		}
+		seenTx, releaseSeenLock, _ := openHookseenTx(dir)
+		var staged string
+		if seenTx.Owned() {
+			staged = popStagedMCPToolResult(dir, input, raw)
+		}
 		releaseSeenLock()
 		if staged != "" {
 			var resp sessionStartHookResponse
@@ -703,13 +709,17 @@ func editTargetMismatchLine(cwd, path, oldStr, newStr string) string {
 	if len(oldNorm) == 0 {
 		return ""
 	}
+	diskNorm := make([]string, len(diskLines))
+	for i, l := range diskLines {
+		diskNorm[i] = norm(l)
+	}
 	win := min(len(oldLines), len(diskLines))
 	bestScore, bestStart, bestEnd := 0.0, -1, -1
 	for i := 0; i+win <= len(diskLines); i++ {
 		matches := 0
 		for _, on := range oldNorm {
 			for j := i; j < i+win; j++ {
-				dn := norm(diskLines[j])
+				dn := diskNorm[j]
 				if dn == on || (len(on) >= 8 && strings.Contains(dn, on)) || (len(dn) >= 8 && strings.Contains(on, dn)) {
 					matches++
 					break

@@ -38,6 +38,7 @@ func hermeticIndexEnv(t *testing.T) string {
 	t.Setenv("DEJA_CURSOR_CLI_ROOT", filepath.Join(tmp, "cursor-cli"))
 	t.Setenv("DEJA_ANTIGRAVITY_ROOT", filepath.Join(tmp, "antigravity"))
 	t.Setenv("DEJA_INCLUDE_SUBAGENTS", "")
+	t.Setenv("DEJA_INCLUDE_HEADLESS", "")
 	// Zed resolves its store through the platform data directory, so both the
 	// XDG roots and the deja override are pinned. Without this an index run
 	// reads the contributor's own threads.
@@ -1585,17 +1586,20 @@ func TestImportedSessionsOrphanRecordSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rw.write(Record{Key: "claude:ghost", SourcePath: syncImportPath, Role: "user", Text: "orphan", Time: time.Now()}); err != nil {
-		t.Fatal(err)
+	if _, wErr := rw.write(Record{Key: "claude:ghost", SourcePath: syncImportPath, Role: "user", Text: "orphan", Time: time.Now()}); wErr != nil {
+		t.Fatal(wErr)
 	}
-	if err := rw.Close(); err != nil {
-		t.Fatal(err)
+	if cErr := rw.Close(); cErr != nil {
+		t.Fatal(cErr)
 	}
 	m := Manifest{Sessions: map[string]SessionMeta{}}
-	if err := writeManifest(tmp, m); err != nil {
-		t.Fatal(err)
+	if mErr := writeManifest(tmp, m); mErr != nil {
+		t.Fatal(mErr)
 	}
-	got := importedSessions(tmp)
+	got, err := importedSessions(tmp)
+	if err != nil {
+		t.Fatalf("importedSessions: %v", err)
+	}
 	if len(got.sessions) != 0 {
 		t.Fatalf("importedSessions kept an orphan record: %#v", got.sessions)
 	}

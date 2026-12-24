@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/vshulcz/deja-vu/internal/model"
+	"github.com/vshulcz/deja-vu/internal/sources/ingestio"
 )
 
 // PiConfigDir is pi's agent directory. PI_CODING_AGENT_DIR moves it, for
@@ -40,7 +41,7 @@ func PiRoot() string {
 // PiSessionFiles lists transcript files under the pi session root.
 func PiSessionFiles() []string {
 	return walkFiles(PiRoot(), func(p string) bool {
-		return strings.HasSuffix(p, ".jsonl")
+		return ingestio.HasExt(p, ".jsonl")
 	})
 }
 
@@ -133,7 +134,7 @@ func piLastModelEventBefore(path string, offset int64) map[string]any {
 func parsePiShapedScan(path, harness, project string, useHeaderCwd bool, scan func(func(map[string]any)) error) ([]model.Session, error) {
 	s := model.Session{
 		Harness: harness,
-		ID:      strings.TrimSuffix(filepath.Base(path), ".jsonl"),
+		ID:      ingestio.TrimExt(filepath.Base(path), ".jsonl"),
 		Project: project,
 		Path:    path,
 	}
